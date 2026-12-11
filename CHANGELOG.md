@@ -17,7 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-*
+* The WebSocket server and client now answer a ping frame with a pong and a close frame with a close one, instead of delivering both to the application as messages - [#141](https://github.com/hivesolutions/netius/issues/141)
 
 ## [1.66.0] - 2026-11-06
 
