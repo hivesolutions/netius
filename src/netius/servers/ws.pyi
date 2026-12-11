@@ -2,10 +2,6 @@ from socket import socket as Socket
 
 from netius import Connection, StreamServer
 
-CLOSE_OPCODE: int
-PING_OPCODE: int
-PONG_OPCODE: int
-
 class WSConnection(Connection):
     handshake: bool
     method: str | None
@@ -13,6 +9,9 @@ class WSConnection(Connection):
     version: str | None
     buffer_l: list[bytes]
     headers: dict[str, str]
+    finished: bool
+    pong_pending: bool
+    ping_latest: bytes | None
 
     def __init__(self, *args, **kwargs): ...
     def send_ws(self, data: bytes | str) -> int: ...
@@ -36,3 +35,5 @@ class WSServer(StreamServer):
     def on_pong_ws(self, connection: Connection, data: bytes): ...
     def on_handshake(self, connection: Connection): ...
     def _handshake_response(self, accept_key: str) -> str: ...
+    def _close_ws(self, connection: Connection, code: int | None = ...): ...
+    def _pong_callback(self, connection: Connection): ...
