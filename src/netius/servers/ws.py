@@ -152,15 +152,11 @@ class WSServer(netius.StreamServer):
     def on_data(self, connection, data):
         netius.StreamServer.on_data(self, connection, data)
 
-        # in case the closing handshake has already been started (close frame
-        # sent) the data is ignored, as the connection is only waiting for the
-        # flushing of that frame to be closed
-        if connection.finished:
-            return
-
         # iterates while there's still data pending to be parsed from the
-        # current message received using the HTTP or WS protocols
-        while data:
+        # current message received using the HTTP or WS protocols, stopping
+        # once the closing handshake has started (close frame sent), as the
+        # connection is then only waiting for the flushing of that frame
+        while data and not connection.finished:
             if connection.handshake:
                 # retrieves the current (pending) buffer of data for the
                 # connection and tries to run the decoder of websockets
@@ -194,8 +190,6 @@ class WSServer(netius.StreamServer):
                         self.on_ping_ws(connection, decoded)
                     else:
                         self.on_pong_ws(connection, decoded)
-                    if connection.finished:
-                        break
                     continue
 
                 self.on_data_ws(connection, decoded)
@@ -260,11 +254,7 @@ class WSServer(netius.StreamServer):
         if connection.pong_pending:
             connection.ping_latest = data
             return
-        connection.pong_pending = True
-        connection.send(
-            netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=False),
-            callback=self._pong_callback,
-        )
+        self._send_pong(connection, data)
 
     def on_pong_ws(self, connection, data):
         pass
@@ -309,6 +299,15 @@ class WSServer(netius.StreamServer):
         connection.finished = True
         connection.close(flush=True)
 
+    def _send_pong(self, connection, data):
+        # sends the pong frame with the payload, marking the pong as pending
+        # until it has been written (as notified by the sending callback)
+        connection.pong_pending = True
+        connection.send(
+            netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=False),
+            callback=self._pong_callback,
+        )
+
     def _pong_callback(self, connection):
         # the pong has been written so the ping kept meanwhile (if any) is
         # answered now, unless the closing handshake has already started
@@ -317,4 +316,4 @@ class WSServer(netius.StreamServer):
         connection.ping_latest = None
         if data == None or connection.finished:
             return
-        self.on_ping_ws(connection, data)
+        self._send_pong(connection, data)

@@ -101,14 +101,11 @@ class WSProtocol(netius.StreamProtocol):
     def on_data(self, data):
         netius.StreamProtocol.on_data(self, data)
 
-        # in case the protocol is closed or closing (eg: closing handshake
-        # started) the data is ignored, as nothing more is to be handled
-        if self.is_closed_or_closing():
-            return
-
         # iterates while there's still data pending to be parsed from the
-        # current message received using the HTTP or WS protocols
-        while data:
+        # current message received using the HTTP or WS protocols, stopping
+        # once the protocol is closed or closing (eg: closing handshake
+        # started), as nothing more is to be handled from then on
+        while data and not self.is_closed_or_closing():
             if self.handshake:
                 # retrieves the current (pending) buffer of data for the
                 # protocol and tries to run the decoder of websockets
@@ -142,8 +139,6 @@ class WSProtocol(netius.StreamProtocol):
                         self.on_ping_ws(decoded)
                     else:
                         self.on_pong_ws(decoded)
-                    if self.is_closed_or_closing():
-                        break
                     continue
 
                 # calls the callback method in the protocol notifying
@@ -206,11 +201,7 @@ class WSProtocol(netius.StreamProtocol):
         if self.pong_pending:
             self.ping_latest = data
             return
-        self.pong_pending = True
-        self.send(
-            netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=True),
-            callback=self._pong_callback,
-        )
+        self._send_pong(data)
 
     def on_pong_ws(self, data):
         pass
@@ -327,6 +318,15 @@ class WSProtocol(netius.StreamProtocol):
             self._transport = None
         self.close()
 
+    def _send_pong(self, data):
+        # sends the pong frame with the payload, marking the pong as pending
+        # until it has been written (as notified by the sending callback)
+        self.pong_pending = True
+        self.send(
+            netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=True),
+            callback=self._pong_callback,
+        )
+
     def _pong_callback(self, transport):
         # the pong has been written so the ping kept meanwhile (if any) is
         # answered now, unless the protocol is already closed or closing
@@ -335,7 +335,7 @@ class WSProtocol(netius.StreamProtocol):
         self.ping_latest = None
         if data == None or self.is_closed_or_closing():
             return
-        self.on_ping_ws(data)
+        self._send_pong(data)
 
 
 class WSClient(netius.ClientAgent):

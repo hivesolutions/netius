@@ -234,6 +234,31 @@ class WSServerTest(unittest.TestCase):
             [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1000))],
         )
 
+    def test_on_data_close_handler(self):
+        connection = self._make_connection()
+
+        def on_data_ws(connection, data):
+            self.messages.append(data)
+            self.server._close_ws(connection, code=1008)
+
+        self.server.on_data_ws = on_data_ws
+        frames = (
+            netius.common.encode_ws(b"bad")
+            + netius.common.encode_ws(b"next")
+            + netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
+        )
+
+        self.server.on_data(connection, frames)
+
+        # a closing started by the handler of a message stops the parsing of
+        # the frames that follow it in the same read, so the next message is
+        # not delivered and the ping is not answered
+        self.assertEqual(self.messages, [b"bad"])
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1008))],
+        )
+
     def test_on_data_ping(self):
         connection = self._make_connection()
         ping = netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
@@ -393,6 +418,33 @@ class WSServerTest(unittest.TestCase):
         self._deliver(connection)
         self.assertEqual(len(self._frames(connection)), 2)
         self.assertEqual(connection.pong_pending, False)
+
+    def test_on_ping_ws_hook(self):
+        connection = self._make_connection()
+        pings = []
+
+        def on_ping_ws(connection, data):
+            pings.append(data)
+            ws.WSServer.on_ping_ws(self.server, connection, data)
+
+        self.server.on_ping_ws = on_ping_ws
+        for data in (b"first", b"second", b"third"):
+            self.server.on_data(
+                connection,
+                netius.common.encode_ws(data, opcode=netius.common.PING_OPCODE),
+            )
+        self._deliver(connection)
+
+        # the hook runs once for each ping received, as the ping kept while
+        # the pong was written is answered without running it once again
+        self.assertEqual(pings, [b"first", b"second", b"third"])
+        self.assertEqual(
+            self._frames(connection),
+            [
+                (netius.common.PONG_OPCODE, b"first"),
+                (netius.common.PONG_OPCODE, b"third"),
+            ],
+        )
 
     def test_on_pong_ws(self):
         connection = self._make_connection()

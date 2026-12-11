@@ -123,6 +123,25 @@ class WSProtocolTest(unittest.TestCase):
         self.assertEqual(self.messages, [])
         self.assertEqual(len(self._frames()), 1)
 
+    def test_on_data_close_handler(self):
+        self._handshake()
+        self.protocol.bind("message", lambda protocol, data: protocol.close())
+        frames = (
+            netius.common.encode_ws(b"bad", mask=False)
+            + netius.common.encode_ws(b"next", mask=False)
+            + netius.common.encode_ws(
+                b"beat", opcode=netius.common.PING_OPCODE, mask=False
+            )
+        )
+
+        self.protocol.on_data(frames)
+
+        # a closing started by the handler of a message stops the parsing of
+        # the frames that follow it in the same read, so the next message is
+        # not delivered and the ping is not answered
+        self.assertEqual(self.messages, [b"bad"])
+        self.assertEqual(self.transport.data, [])
+
     def test_on_data_ping(self):
         self._handshake()
         ping = netius.common.encode_ws(
@@ -244,8 +263,8 @@ class WSProtocolTest(unittest.TestCase):
         self.protocol.on_close_ws(struct.pack("!H", 1000))
 
         # the data delayed by the paused writing (a text frame) is written
-        # before the close frame and the transport is closed gracefully (flushing both) instead
-        # of being aborted, which would discard them
+        # before the close frame and the transport is closed gracefully
+        # (flushing both) instead of being aborted, which would discard them
         self.assertEqual(
             self._frames(),
             [
@@ -291,6 +310,35 @@ class WSProtocolTest(unittest.TestCase):
         )
         self.assertEqual(self.protocol.pong_pending, False)
         self.assertEqual(self.protocol.ping_latest, None)
+
+    def test_on_ping_ws_hook(self):
+        self._handshake()
+        pings = []
+
+        def on_ping_ws(data):
+            pings.append(data)
+            ws.WSProtocol.on_ping_ws(self.protocol, data)
+
+        self.protocol.on_ping_ws = on_ping_ws
+        self.protocol.pause_writing()
+        for data in (b"first", b"second", b"third"):
+            self.protocol.on_data(
+                netius.common.encode_ws(
+                    data, opcode=netius.common.PING_OPCODE, mask=False
+                )
+            )
+        self.protocol.resume_writing()
+
+        # the hook runs once for each ping received, as the ping kept while
+        # the pong was held is answered without running it once again
+        self.assertEqual(pings, [b"first", b"second", b"third"])
+        self.assertEqual(
+            self._frames(),
+            [
+                (netius.common.PONG_OPCODE, b"first"),
+                (netius.common.PONG_OPCODE, b"third"),
+            ],
+        )
 
     def test_on_pong_ws(self):
         self._handshake()
