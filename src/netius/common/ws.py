@@ -42,6 +42,26 @@ import random
 
 import netius
 
+CLOSE_OPCODE = 0x08
+""" The WebSocket operation code of the frame that signals the
+closing of the connection, it may carry the close code """
+
+PING_OPCODE = 0x09
+""" The WebSocket operation code of the frame that requests a
+pong frame to be sent back with the same payload """
+
+PONG_OPCODE = 0x0A
+""" The WebSocket operation code of the frame sent as the answer
+to a ping one """
+
+CLOSE_PROTOCOL = 1002
+""" The WebSocket close code of a protocol error, sent when the
+connection is failed because of an invalid frame of the peer """
+
+CONTROL_SIZE = 125
+""" The maximum size (in bytes) of the payload of a control frame
+(close, ping and pong), as defined by the specification """
+
 
 def encode_ws(data, final=True, opcode=0x01, mask=True):
     # converts the boolean based values of the frame into the
@@ -183,6 +203,22 @@ def decode_ws(data):
     # remained pending to be parsed
     decoded = bytes(decoded_a)
     return decoded, data[i:]
+
+
+def valid_close_ws(data):
+    # a close frame may carry no payload at all, otherwise its payload
+    # must start with a code that a peer is allowed to send, excluding
+    # both the reserved codes (eg: 1005 and 1006) and the unassigned ones
+    if not data:
+        return True
+    if len(data) < 2:
+        return False
+    code = struct.unpack("!H", data[:2])[0]
+    if code >= 1000 and code <= 1003:
+        return True
+    if code >= 1007 and code <= 1014:
+        return True
+    return code >= 3000 and code <= 4999
 
 
 def assert_ws(data_l, size):

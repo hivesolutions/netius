@@ -207,4 +207,14 @@ from .util import (
     verify_type,
     verify_many,
 )
-from .ws import encode_ws, decode_ws, assert_ws
+from .ws import (
+    CLOSE_OPCODE,
+    PING_OPCODE,
+    PONG_OPCODE,
+    CLOSE_PROTOCOL,
+    CONTROL_SIZE,
+    encode_ws,
+    decode_ws,
+    valid_close_ws,
+    assert_ws,
+)
