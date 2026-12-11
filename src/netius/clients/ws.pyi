@@ -3,10 +3,6 @@ from typing import Any, Callable, Self
 
 from netius import ClientAgent, StreamProtocol, Transport
 
-CLOSE_OPCODE: int
-PING_OPCODE: int
-PONG_OPCODE: int
-
 class WSProtocol(StreamProtocol):
     MAGIC_VALUE: str
     host: str | None
@@ -20,6 +16,8 @@ class WSProtocol(StreamProtocol):
     handshake: bool
     buffer_l: list[bytes]
     headers: dict[str, str]
+    pong_pending: bool
+    ping_latest: bytes | None
 
     @classmethod
     def _key(cls, size: int = ...) -> str: ...
@@ -45,6 +43,8 @@ class WSProtocol(StreamProtocol):
     def get_buffer(self, delete: bool = ...) -> bytes: ...
     def do_handshake(self): ...
     def validate_key(self): ...
+    def _close_ws(self, code: int | None = ...): ...
+    def _pong_callback(self, transport: Transport | BaseTransport | None): ...
 
 class WSClient(ClientAgent):
     protocol: type[WSProtocol]
