@@ -259,6 +259,29 @@ class WSServerTest(unittest.TestCase):
             [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1008))],
         )
 
+    def test_on_data_closed_handler(self):
+        connection = self._make_connection()
+
+        def on_data_ws(connection, data):
+            self.messages.append(data)
+            connection.status = netius.CLOSED
+
+        self.server.on_data_ws = on_data_ws
+        frames = (
+            netius.common.encode_ws(b"bad")
+            + netius.common.encode_ws(b"next")
+            + netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
+        )
+
+        self.server.on_data(connection, frames)
+
+        # a connection closed by the handler of a message (without a close
+        # frame) stops the parsing of the frames that follow it as well, so
+        # the next message is not delivered and the ping is not answered
+        self.assertEqual(self.messages, [b"bad"])
+        self.assertEqual(connection.data, [])
+        self.assertEqual(connection.pong_pending, False)
+
     def test_on_data_ping(self):
         connection = self._make_connection()
         ping = netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)

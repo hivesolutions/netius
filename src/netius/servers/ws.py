@@ -155,8 +155,9 @@ class WSServer(netius.StreamServer):
         # iterates while there's still data pending to be parsed from the
         # current message received using the HTTP or WS protocols, stopping
         # once the closing handshake has started (close frame sent), as the
-        # connection is then only waiting for the flushing of that frame
-        while data and not connection.finished:
+        # connection is then only waiting for the flushing of that frame, or
+        # once the connection is closed (eg: by the handler of a message)
+        while data and not connection.finished and not connection.is_closed():
             if connection.handshake:
                 # retrieves the current (pending) buffer of data for the
                 # connection and tries to run the decoder of websockets
