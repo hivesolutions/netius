@@ -382,6 +382,16 @@ class WSServerTest(unittest.TestCase):
             [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
         )
 
+        connection = self._make_connection()
+
+        self.server.on_close_ws(connection, struct.pack("!H", 1000) + b"\xff")
+
+        # and so is a reason that is not valid UTF-8, even after a valid code
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+        )
+
     def test_on_ping_ws(self):
         connection = self._make_connection()
 

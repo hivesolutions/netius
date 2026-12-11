@@ -240,15 +240,20 @@ class WSProtocolTest(unittest.TestCase):
         self.assertEqual(self.closed, [self.protocol])
 
     def test_on_close_ws_invalid(self):
-        for data in (struct.pack("!H", 1005), struct.pack("!H", 2000), b"\x03"):
+        for data in (
+            struct.pack("!H", 1005),
+            struct.pack("!H", 2000),
+            b"\x03",
+            struct.pack("!H", 1000) + b"\xff",
+        ):
             self.protocol = ws.WSProtocol()
             self._handshake()
 
             self.protocol.on_close_ws(data)
 
-            # a code that a peer may not send or a payload too short to carry
-            # one is not echoed, the connection being failed with a protocol
-            # error instead
+            # a code that a peer may not send, a payload too short to carry one
+            # or a reason that is not valid UTF-8 is not echoed, the connection
+            # being failed with a protocol error instead
             self.assertEqual(
                 self._frames(),
                 [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],

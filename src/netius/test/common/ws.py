@@ -146,15 +146,26 @@ class WSTest(unittest.TestCase):
         self.assertEqual(
             netius.common.valid_close_ws(struct.pack("!H", 1000) + b"bye"), True
         )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3\xa9 logo"),
+            True,
+        )
 
     def test_valid_close_ws_invalid(self):
-        # the reserved codes (eg: 1005 and 1006), the unassigned ones and a
-        # payload too short to carry a code make an invalid close frame
+        # the reserved codes (eg: 1005 and 1006), the unassigned ones, a
+        # payload too short to carry a code and a reason that is not valid
+        # UTF-8 make an invalid close frame
         for code in (0, 999, 1004, 1005, 1006, 1015, 2999, 5000):
             self.assertEqual(
                 netius.common.valid_close_ws(struct.pack("!H", code)), False
             )
         self.assertEqual(netius.common.valid_close_ws(b"\x03"), False)
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xff"), False
+        )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3"), False
+        )
 
     def test_assert_ws(self):
         # the assertion passes for a buffer that carries at least the size

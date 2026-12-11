@@ -208,10 +208,15 @@ def decode_ws(data):
 def valid_close_ws(data):
     # a close frame may carry no payload at all, otherwise its payload
     # must start with a code that a peer is allowed to send, excluding
-    # both the reserved codes (eg: 1005 and 1006) and the unassigned ones
+    # both the reserved codes (eg: 1005 and 1006) and the unassigned ones,
+    # followed by an optional reason that must be valid UTF-8
     if not data:
         return True
     if len(data) < 2:
+        return False
+    try:
+        data[2:].decode("utf-8")
+    except UnicodeDecodeError:
         return False
     code = struct.unpack("!H", data[:2])[0]
     if code >= 1000 and code <= 1003:
