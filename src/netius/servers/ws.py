@@ -38,6 +38,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import struct
 import base64
 import hashlib
 
@@ -62,6 +63,9 @@ class WSConnection(netius.Connection):
         self.version = None
         self.buffer_l = []
         self.headers = {}
+        self.finished = False
+        self.pong_pending = False
+        self.ping_latest = None
 
     def send_ws(self, data):
         encoded = netius.common.encode_ws(data, mask=False)
@@ -149,8 +153,11 @@ class WSServer(netius.StreamServer):
         netius.StreamServer.on_data(self, connection, data)
 
         # iterates while there's still data pending to be parsed from the
-        # current message received using the HTTP or WS protocols
-        while data:
+        # current message received using the HTTP or WS protocols, stopping
+        # once the closing handshake has started (close frame sent), as the
+        # connection is then only waiting for the flushing of that frame, or
+        # once the connection is closed (eg: by the handler of a message)
+        while data and not connection.finished and not connection.is_closed():
             if connection.handshake:
                 # retrieves the current (pending) buffer of data for the
                 # connection and tries to run the decoder of websockets
@@ -159,10 +166,33 @@ class WSServer(netius.StreamServer):
                 buffer = connection.get_buffer()
                 data = buffer + data
                 try:
+                    final = netius.legacy.ord(data[0]) & 0x80 > 0
+                    opcode = netius.legacy.ord(data[0]) & 0x0F
                     decoded, data = netius.common.decode_ws(data)
                 except netius.DataError:
                     connection.add_buffer(data)
                     break
+
+                # the control frames are handled by the server itself instead
+                # of being delivered as data, as their payload is not part of
+                # any message, failing the connection (protocol error) for the
+                # ones that are not final or that carry more than the allowed
+                # payload, note that the parsing ends once the closing starts
+                if opcode in (
+                    netius.common.CLOSE_OPCODE,
+                    netius.common.PING_OPCODE,
+                    netius.common.PONG_OPCODE,
+                ):
+                    if not final or len(decoded) > netius.common.CONTROL_SIZE:
+                        self._close_ws(connection, code=netius.common.CLOSE_PROTOCOL)
+                    elif opcode == netius.common.CLOSE_OPCODE:
+                        self.on_close_ws(connection, decoded)
+                    elif opcode == netius.common.PING_OPCODE:
+                        self.on_ping_ws(connection, decoded)
+                    else:
+                        self.on_pong_ws(connection, decoded)
+                    continue
+
                 self.on_data_ws(connection, decoded)
 
             else:
@@ -205,6 +235,31 @@ class WSServer(netius.StreamServer):
     def on_data_ws(self, connection, data):
         pass
 
+    def on_close_ws(self, connection, data):
+        # a close frame is answered with one echoing its code (without the
+        # reason) so that the closing handshake is completed, an invalid one
+        # (eg: a code that a peer may not send) failing the connection with
+        # a protocol error instead, as defined by the specification
+        if not netius.common.valid_close_ws(data):
+            self._close_ws(connection, code=netius.common.CLOSE_PROTOCOL)
+            return
+        code = struct.unpack("!H", data[:2])[0] if data else None
+        self._close_ws(connection, code=code)
+
+    def on_ping_ws(self, connection, data):
+        # the answer to a ping frame is a pong one carrying the same payload,
+        # while a previous pong is still being written the payload is kept to
+        # be answered after it (replacing any other kept one), so that only the
+        # most recent ping is answered, as allowed by the specification, and a
+        # peer that never reads cannot grow the data pending to be sent
+        if connection.pong_pending:
+            connection.ping_latest = data
+            return
+        self._send_pong(connection, data)
+
+    def on_pong_ws(self, connection, data):
+        pass
+
     def on_handshake(self, connection):
         pass
 
@@ -231,3 +286,36 @@ class WSServer(netius.StreamServer):
             + "Sec-WebSocket-Accept: %s\r\n\r\n" % accept_key
         )
         return data
+
+    def _close_ws(self, connection, code=None):
+        # sends the close frame (with the code, if any) and closes the
+        # connection once it has been flushed, marking it as finished so
+        # that no more data is parsed and no other frame is sent while
+        # that happens
+        payload = b"" if code == None else struct.pack("!H", code)
+        connection.send(
+            netius.common.encode_ws(
+                payload, opcode=netius.common.CLOSE_OPCODE, mask=False
+            )
+        )
+        connection.finished = True
+        connection.close(flush=True)
+
+    def _send_pong(self, connection, data):
+        # sends the pong frame with the payload, marking the pong as pending
+        # until it has been written (as notified by the sending callback)
+        connection.pong_pending = True
+        connection.send(
+            netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=False),
+            callback=self._pong_callback,
+        )
+
+    def _pong_callback(self, connection):
+        # the pong has been written so the ping kept meanwhile (if any) is
+        # answered now, unless the closing handshake has already started
+        connection.pong_pending = False
+        data = connection.ping_latest
+        connection.ping_latest = None
+        if data == None or connection.finished:
+            return
+        self._send_pong(connection, data)

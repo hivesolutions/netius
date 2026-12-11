@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import struct
 import unittest
 
 import netius
@@ -133,6 +134,49 @@ class WSTest(unittest.TestCase):
         # before the length that they carry may be known
         self.assertRaises(netius.DataError, netius.common.decode_ws, b"\x81\x7e\x00")
         self.assertRaises(netius.DataError, netius.common.decode_ws, b"\x81\x7f\x00")
+
+    def test_valid_close_ws(self):
+        # a close frame without payload, or one whose code a peer may send,
+        # with or without a reason after the code, is a valid one
+        self.assertEqual(netius.common.valid_close_ws(b""), True)
+        for code in (1000, 1001, 1003, 1007, 1011, 1014, 3000, 4999):
+            self.assertEqual(
+                netius.common.valid_close_ws(struct.pack("!H", code)), True
+            )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"bye"), True
+        )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3\xa9 logo"),
+            True,
+        )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xf0\x9f\x98\x80"),
+            True,
+        )
+
+    def test_valid_close_ws_invalid(self):
+        # the reserved codes (eg: 1005 and 1006), the unassigned ones, a
+        # payload too short to carry a code and a reason that is not valid
+        # UTF-8 make an invalid close frame
+        for code in (0, 999, 1004, 1005, 1006, 1015, 2999, 5000):
+            self.assertEqual(
+                netius.common.valid_close_ws(struct.pack("!H", code)), False
+            )
+        self.assertEqual(netius.common.valid_close_ws(b"\x03"), False)
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xff"), False
+        )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3"), False
+        )
+
+        # the encoding of a surrogate code point is not valid UTF-8 either,
+        # although accepted by the decoder of Python 2.7
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xed\xa0\x80"),
+            False,
+        )
 
     def test_assert_ws(self):
         # the assertion passes for a buffer that carries at least the size

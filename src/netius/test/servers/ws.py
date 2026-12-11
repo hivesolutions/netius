@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import struct
 import logging
 import unittest
 
@@ -173,6 +174,320 @@ class WSServerTest(unittest.TestCase):
         unittest.TestCase.tearDown(self)
         self.server.cleanup()
 
+    def test_on_data(self):
+        connection = self._make_connection()
+
+        self.server.on_data(connection, netius.common.encode_ws(b"Hello World"))
+
+        # a data frame is unmasked and delivered as a message, without any
+        # frame being sent back to the client
+        self.assertEqual(self.messages, [b"Hello World"])
+        self.assertEqual(connection.data, [])
+        self.assertEqual(connection.closed, None)
+
+    def test_on_data_close(self):
+        connection = self._make_connection()
+        close = netius.common.encode_ws(
+            struct.pack("!H", 1000), opcode=netius.common.CLOSE_OPCODE
+        )
+        frame = netius.common.encode_ws(b"Hello World")
+
+        self.server.on_data(connection, close + frame)
+
+        # the close frame is answered with one echoing its code and the
+        # connection is closed once it's flushed, so the frame that follows
+        # it (and the close frame itself) never reach the handler
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1000))],
+        )
+        self.assertEqual(self.messages, [])
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test_on_data_close_later(self):
+        connection = self._make_connection()
+        self.server.on_data(
+            connection,
+            netius.common.encode_ws(
+                struct.pack("!H", 1000), opcode=netius.common.CLOSE_OPCODE
+            ),
+        )
+
+        self.server.on_data(connection, netius.common.encode_ws(b"Hello World"))
+        self.server.on_data(
+            connection,
+            netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE),
+        )
+        self.server.on_data(
+            connection,
+            netius.common.encode_ws(
+                struct.pack("!H", 1001), opcode=netius.common.CLOSE_OPCODE
+            ),
+        )
+
+        # the connection is still read while its close frame is flushed, but
+        # the data read meanwhile is ignored, so nothing is delivered nor sent
+        # after the close frame (neither a pong nor a second close frame)
+        self.assertEqual(self.messages, [])
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1000))],
+        )
+
+    def test_on_data_close_handler(self):
+        connection = self._make_connection()
+
+        def on_data_ws(connection, data):
+            self.messages.append(data)
+            self.server._close_ws(connection, code=1008)
+
+        self.server.on_data_ws = on_data_ws
+        frames = (
+            netius.common.encode_ws(b"bad")
+            + netius.common.encode_ws(b"next")
+            + netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
+        )
+
+        self.server.on_data(connection, frames)
+
+        # a closing started by the handler of a message stops the parsing of
+        # the frames that follow it in the same read, so the next message is
+        # not delivered and the ping is not answered
+        self.assertEqual(self.messages, [b"bad"])
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1008))],
+        )
+
+    def test_on_data_closed_handler(self):
+        connection = self._make_connection()
+
+        def on_data_ws(connection, data):
+            self.messages.append(data)
+            connection.status = netius.CLOSED
+
+        self.server.on_data_ws = on_data_ws
+        frames = (
+            netius.common.encode_ws(b"bad")
+            + netius.common.encode_ws(b"next")
+            + netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
+        )
+
+        self.server.on_data(connection, frames)
+
+        # a connection closed by the handler of a message (without a close
+        # frame) stops the parsing of the frames that follow it as well, so
+        # the next message is not delivered and the ping is not answered
+        self.assertEqual(self.messages, [b"bad"])
+        self.assertEqual(connection.data, [])
+        self.assertEqual(connection.pong_pending, False)
+
+    def test_on_data_ping(self):
+        connection = self._make_connection()
+        ping = netius.common.encode_ws(b"beat", opcode=netius.common.PING_OPCODE)
+        frame = netius.common.encode_ws(b"Hello World")
+
+        self.server.on_data(connection, ping + frame)
+
+        # the ping frame is answered with a pong one carrying its payload,
+        # and the parsing goes on with the frame that follows it
+        self.assertEqual(
+            self._frames(connection), [(netius.common.PONG_OPCODE, b"beat")]
+        )
+        self.assertEqual(self.messages, [b"Hello World"])
+        self.assertEqual(connection.closed, None)
+
+    def test_on_data_pong(self):
+        connection = self._make_connection()
+
+        self.server.on_data(
+            connection,
+            netius.common.encode_ws(b"beat", opcode=netius.common.PONG_OPCODE),
+        )
+
+        # a pong frame answers a ping that the server sent, so there's
+        # nothing to be delivered nor to be sent back for it
+        self.assertEqual(self.messages, [])
+        self.assertEqual(connection.data, [])
+
+    def test_on_data_control_size(self):
+        connection = self._make_connection()
+
+        self.server.on_data(
+            connection,
+            netius.common.encode_ws(b"x" * 126, opcode=netius.common.PING_OPCODE),
+        )
+
+        # a control frame carrying more than the allowed payload fails the
+        # connection with a protocol error instead of being answered
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+        )
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test_on_data_control_final(self):
+        connection = self._make_connection()
+        ping = netius.common.encode_ws(
+            b"beat", final=False, opcode=netius.common.PING_OPCODE
+        )
+        frame = netius.common.encode_ws(b"Hello World")
+
+        self.server.on_data(connection, ping + frame)
+
+        # a control frame may not be fragmented, so one that is not final
+        # fails the connection, ending the parsing of the frames after it
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+        )
+        self.assertEqual(self.messages, [])
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test_on_data_partial(self):
+        connection = self._make_connection()
+        frame = netius.common.encode_ws(b"Hello World")
+
+        self.server.on_data(connection, frame[:1])
+        self.server.on_data(connection, frame[1:6])
+        self.assertEqual(self.messages, [])
+
+        # a frame received across several reads (even with a single byte
+        # in the first one) is only delivered once it's complete
+        self.server.on_data(connection, frame[6:])
+        self.assertEqual(self.messages, [b"Hello World"])
+
+    def test_on_close_ws(self):
+        connection = self._make_connection()
+
+        self.server.on_close_ws(connection, struct.pack("!H", 1001) + b"going away")
+
+        # the code of the close frame is echoed without the reason that the
+        # client attached to it, and the connection is closed once flushed
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1001))],
+        )
+        self.assertEqual(connection.finished, True)
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test_on_close_ws_empty(self):
+        connection = self._make_connection()
+
+        self.server.on_close_ws(connection, b"")
+
+        # a close frame without a code is answered with an empty one, as
+        # there's no code to be echoed back to the client
+        self.assertEqual(self._frames(connection), [(netius.common.CLOSE_OPCODE, b"")])
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test_on_close_ws_invalid(self):
+        for code in (0, 999, 1004, 1005, 1006, 1015, 2000, 5000):
+            connection = self._make_connection()
+
+            self.server.on_close_ws(connection, struct.pack("!H", code))
+
+            # a code that a peer may not send (reserved or unassigned) is not
+            # echoed, the connection being failed with a protocol error
+            self.assertEqual(
+                self._frames(connection),
+                [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+            )
+            self.assertEqual(connection.closed, dict(flush=True))
+
+        connection = self._make_connection()
+
+        self.server.on_close_ws(connection, b"\x03")
+
+        # a payload too short to carry a code is a protocol error as well
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+        )
+
+        connection = self._make_connection()
+
+        self.server.on_close_ws(connection, struct.pack("!H", 1000) + b"\xff")
+
+        # and so is a reason that is not valid UTF-8, even after a valid code
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1002))],
+        )
+
+    def test_on_ping_ws(self):
+        connection = self._make_connection()
+
+        self.server.on_ping_ws(connection, b"")
+
+        # a ping frame without payload is answered with an empty pong one
+        self.assertEqual(self._frames(connection), [(netius.common.PONG_OPCODE, b"")])
+
+    def test_on_ping_ws_pending(self):
+        connection = self._make_connection()
+
+        self.server.on_ping_ws(connection, b"first")
+        self.server.on_ping_ws(connection, b"second")
+        self.server.on_ping_ws(connection, b"third")
+
+        # while the pong of the first ping is still being written the other
+        # pings are not answered, keeping the payload of the latest alone
+        self.assertEqual(
+            self._frames(connection), [(netius.common.PONG_OPCODE, b"first")]
+        )
+        self.assertEqual(connection.ping_latest, b"third")
+
+        self._deliver(connection)
+
+        # once that pong is written the latest ping is answered, and nothing
+        # more is sent once the second pong is written as well
+        self.assertEqual(
+            self._frames(connection),
+            [
+                (netius.common.PONG_OPCODE, b"first"),
+                (netius.common.PONG_OPCODE, b"third"),
+            ],
+        )
+        self._deliver(connection)
+        self.assertEqual(len(self._frames(connection)), 2)
+        self.assertEqual(connection.pong_pending, False)
+
+    def test_on_ping_ws_hook(self):
+        connection = self._make_connection()
+        pings = []
+
+        def on_ping_ws(connection, data):
+            pings.append(data)
+            ws.WSServer.on_ping_ws(self.server, connection, data)
+
+        self.server.on_ping_ws = on_ping_ws
+        for data in (b"first", b"second", b"third"):
+            self.server.on_data(
+                connection,
+                netius.common.encode_ws(data, opcode=netius.common.PING_OPCODE),
+            )
+        self._deliver(connection)
+
+        # the hook runs once for each ping received, as the ping kept while
+        # the pong was written is answered without running it once again
+        self.assertEqual(pings, [b"first", b"second", b"third"])
+        self.assertEqual(
+            self._frames(connection),
+            [
+                (netius.common.PONG_OPCODE, b"first"),
+                (netius.common.PONG_OPCODE, b"third"),
+            ],
+        )
+
+    def test_on_pong_ws(self):
+        connection = self._make_connection()
+
+        self.server.on_pong_ws(connection, b"beat")
+
+        # nothing is sent back for a pong frame, which is already an answer
+        self.assertEqual(connection.data, [])
+        self.assertEqual(connection.closed, None)
+
     def test__handshake_response(self):
         result = self.server._handshake_response(ACCEPT_KEY)
 
@@ -182,3 +497,92 @@ class WSServerTest(unittest.TestCase):
         self.assertEqual("Upgrade: websocket\r\n" in result, True)
         self.assertEqual("Sec-WebSocket-Accept: " + ACCEPT_KEY in result, True)
         self.assertEqual(result.endswith("\r\n\r\n"), True)
+
+    def test__close_ws(self):
+        connection = self._make_connection()
+
+        self.server._close_ws(connection, code=4000)
+
+        # the close frame carries the code and the connection is marked as
+        # finished, being closed once the frame has been flushed
+        self.assertEqual(
+            self._frames(connection),
+            [(netius.common.CLOSE_OPCODE, struct.pack("!H", 4000))],
+        )
+        self.assertEqual(connection.finished, True)
+        self.assertEqual(connection.closed, dict(flush=True))
+
+    def test__close_ws_empty(self):
+        connection = self._make_connection()
+
+        self.server._close_ws(connection)
+
+        # without a code the close frame carries no payload at all
+        self.assertEqual(self._frames(connection), [(netius.common.CLOSE_OPCODE, b"")])
+
+    def test__pong_callback(self):
+        connection = self._make_connection()
+        self.server.on_ping_ws(connection, b"first")
+        self.server.on_ping_ws(connection, b"second")
+        self.server._close_ws(connection)
+
+        self._deliver(connection)
+
+        # the ping kept while the pong was written is not answered once the
+        # closing handshake has started, as no frame may follow the close one
+        self.assertEqual(
+            self._frames(connection),
+            [
+                (netius.common.PONG_OPCODE, b"first"),
+                (netius.common.CLOSE_OPCODE, b""),
+            ],
+        )
+        self.assertEqual(connection.ping_latest, None)
+        self.assertEqual(connection.pong_pending, False)
+
+    def _make_connection(self):
+        # builds a connection whose handshake is already done, replacing the
+        # sending and the closing by operations that record their usage, with
+        # the callbacks of the data held until delivered, and the handling of
+        # the messages by one that gathers them
+        connection = ws.WSConnection(
+            owner=self.server, socket=None, address=("127.0.0.1", 9090)
+        )
+        connection.handshake = True
+        connection.data = []
+        connection.callbacks = []
+        connection.closed = None
+        connection.send = lambda data, **kwargs: self._send(connection, data, **kwargs)
+        connection.close = lambda **kwargs: setattr(connection, "closed", kwargs)
+        self.messages = []
+        self.server.on_data_ws = lambda connection, data: self.messages.append(data)
+        return connection
+
+    def _send(self, connection, data, callback=None, **kwargs):
+        # accumulates the data that would otherwise be sent through the
+        # socket, holding its callback until the data is delivered
+        connection.data.append(netius.legacy.bytes(data))
+        if callback:
+            connection.callbacks.append(callback)
+        return len(data)
+
+    def _deliver(self, connection):
+        # runs the callbacks that were being held by the connection, as if
+        # the data associated with them had just reached the client
+        callbacks = list(connection.callbacks)
+        del connection.callbacks[:]
+        for callback in callbacks:
+            callback(connection)
+
+    def _frames(self, connection):
+        # decodes the frames that were sent to the client into a sequence
+        # of operation code and payload pairs, verifying that none of them
+        # is masked, as a server never masks the frames that it sends
+        frames = []
+        data = b"".join(connection.data)
+        while data:
+            self.assertEqual(netius.legacy.ord(data[1]) & 0x80, 0)
+            opcode = netius.legacy.ord(data[0]) & 0x0F
+            decoded, data = netius.common.decode_ws(data)
+            frames.append((opcode, decoded))
+        return frames
