@@ -287,9 +287,10 @@ class WSServer(netius.StreamServer):
         return data
 
     def _close_ws(self, connection, code=None):
-        # sends the close frame (with the code, if any) and closes the connection
-        # once it has been flushed, marking it as finished so that no more data
-        # is parsed and no other frame is sent while that happens
+        # sends the close frame (with the code, if any) and closes the
+        # connection once it has been flushed, marking it as finished so
+        # that no more data is parsed and no other frame is sent while
+        # that happens
         payload = b"" if code == None else struct.pack("!H", code)
         connection.send(
             netius.common.encode_ws(

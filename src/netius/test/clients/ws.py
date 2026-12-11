@@ -96,7 +96,8 @@ class WSProtocolTest(unittest.TestCase):
 
         # the close frame is answered with one echoing its code and both the
         # transport (gracefully, flushing it) and the protocol are closed, so
-        # the frame that follows it (and the close frame) never reach the handler
+        # the frame that follows it (and the close frame) never reach the
+        # handler
         self.assertEqual(
             self._frames(), [(netius.common.CLOSE_OPCODE, struct.pack("!H", 1000))]
         )

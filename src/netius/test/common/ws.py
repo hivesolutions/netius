@@ -150,6 +150,10 @@ class WSTest(unittest.TestCase):
             netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3\xa9 logo"),
             True,
         )
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xf0\x9f\x98\x80"),
+            True,
+        )
 
     def test_valid_close_ws_invalid(self):
         # the reserved codes (eg: 1005 and 1006), the unassigned ones, a
@@ -165,6 +169,13 @@ class WSTest(unittest.TestCase):
         )
         self.assertEqual(
             netius.common.valid_close_ws(struct.pack("!H", 1000) + b"at\xc3"), False
+        )
+
+        # the encoding of a surrogate code point is not valid UTF-8 either,
+        # although accepted by the decoder of Python 2.7
+        self.assertEqual(
+            netius.common.valid_close_ws(struct.pack("!H", 1000) + b"\xed\xa0\x80"),
+            False,
         )
 
     def test_assert_ws(self):

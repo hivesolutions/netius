@@ -1,8 +1,11 @@
+from re import Pattern
+
 CLOSE_OPCODE: int
 PING_OPCODE: int
 PONG_OPCODE: int
 CLOSE_PROTOCOL: int
 CONTROL_SIZE: int
+SURROGATE_REGEX: Pattern[bytes]
 
 def encode_ws(
     data: bytes | str, final: bool = ..., opcode: int = ..., mask: bool = ...

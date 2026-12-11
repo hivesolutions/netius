@@ -194,7 +194,7 @@ class WSProtocol(netius.StreamProtocol):
     def on_ping_ws(self, data):
         # the answer to a ping frame is a pong one carrying the same payload
         # (masked as every frame sent by a client), while a previous pong is
-        # still being written the payload is kept to be answered after it
+        # still pending the payload is kept to be answered after it
         # (replacing any other kept one), so that only the most recent ping
         # is answered, as allowed by the specification, and a peer that never
         # reads cannot grow the data pending to be sent
@@ -320,7 +320,8 @@ class WSProtocol(netius.StreamProtocol):
 
     def _send_pong(self, data):
         # sends the pong frame with the payload, marking the pong as pending
-        # until it has been written (as notified by the sending callback)
+        # until it has been handed to the transport (as notified by the sending
+        # callback), which pauses the writing once its buffer is full
         self.pong_pending = True
         self.send(
             netius.common.encode_ws(data, opcode=netius.common.PONG_OPCODE, mask=True),
@@ -328,8 +329,9 @@ class WSProtocol(netius.StreamProtocol):
         )
 
     def _pong_callback(self, transport):
-        # the pong has been written so the ping kept meanwhile (if any) is
-        # answered now, unless the protocol is already closed or closing
+        # the pong has been handed to the transport so the ping kept meanwhile
+        # (if any) is answered now, unless the protocol is already closed or
+        # closing
         self.pong_pending = False
         data = self.ping_latest
         self.ping_latest = None

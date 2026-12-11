@@ -26,6 +26,9 @@ Provides functions to encode a payload into a WebSocket frame,
 handling the final flag, opcode and the three payload length
 forms, with optional client side masking. Also decodes incoming
 frames, unmasking the payload and reporting any pending data.
+Defines as well the values of the control frames (operation codes,
+protocol error code and maximum payload) and the verification of
+the payload of a close frame, shared by the server and the client.
 """
 
 __author__ = "João Magalhães <joamag@hive.pt>"
@@ -37,6 +40,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import re
 import struct
 import random
 
@@ -61,6 +65,11 @@ connection is failed because of an invalid frame of the peer """
 CONTROL_SIZE = 125
 """ The maximum size (in bytes) of the payload of a control frame
 (close, ping and pong), as defined by the specification """
+
+SURROGATE_REGEX = re.compile(b"\xed[\xa0-\xbf]")
+""" The regular expression that matches the encoding of a surrogate
+code point, which is not valid UTF-8 although accepted by the decoder
+of Python 2.7, so that it may be refused explicitly """
 
 
 def encode_ws(data, final=True, opcode=0x01, mask=True):
@@ -214,9 +223,12 @@ def valid_close_ws(data):
         return True
     if len(data) < 2:
         return False
+    reason = data[2:]
     try:
-        data[2:].decode("utf-8")
+        reason.decode("utf-8")
     except UnicodeDecodeError:
+        return False
+    if SURROGATE_REGEX.search(reason):
         return False
     code = struct.unpack("!H", data[:2])[0]
     if code >= 1000 and code <= 1003:
