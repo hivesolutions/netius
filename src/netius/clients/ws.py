@@ -48,6 +48,18 @@ import hashlib
 
 import netius.common
 
+CLOSE_OPCODE = 0x08
+""" The WebSocket operation code of the frame that signals the
+closing of the connection, it may carry the close code """
+
+PING_OPCODE = 0x09
+""" The WebSocket operation code of the frame that requests a
+pong frame to be sent back with the same payload """
+
+PONG_OPCODE = 0x0A
+""" The WebSocket operation code of the frame sent as the answer
+to a ping one """
+
 
 class WSProtocol(netius.StreamProtocol):
     """
@@ -109,10 +121,25 @@ class WSProtocol(netius.StreamProtocol):
                 buffer = self.get_buffer()
                 data = buffer + data
                 try:
+                    opcode = netius.legacy.ord(data[0]) & 0x0F
                     decoded, data = netius.common.decode_ws(data)
                 except netius.DataError:
                     self.add_buffer(data)
                     break
+
+                # the control frames are handled by the protocol itself instead
+                # of being delivered as data, as their payload is not part of
+                # any message, note that a close frame ends the parsing as the
+                # protocol is closed by it
+                if opcode == CLOSE_OPCODE:
+                    self.on_close_ws(decoded)
+                    break
+                if opcode == PING_OPCODE:
+                    self.on_ping_ws(decoded)
+                    continue
+                if opcode == PONG_OPCODE:
+                    self.on_pong_ws(decoded)
+                    continue
 
                 # calls the callback method in the protocol notifying
                 # it about the new (decoded) data that has been received
@@ -152,6 +179,23 @@ class WSProtocol(netius.StreamProtocol):
 
     def on_data_ws(self, data):
         self.trigger("message", self, data)
+
+    def on_close_ws(self, data):
+        # a close frame must be sent back to the server so that the closing
+        # handshake is completed, echoing the close code in case a valid one
+        # has been provided (masked as every frame sent by a client), and
+        # then the protocol is closed once the frame has been flushed
+        code = data[:2] if len(data) > 1 else b""
+        self.send(netius.common.encode_ws(code, opcode=CLOSE_OPCODE, mask=True))
+        self.close()
+
+    def on_ping_ws(self, data):
+        # the answer to a ping frame is a pong one carrying the same payload
+        # as defined by the specification
+        self.send(netius.common.encode_ws(data, opcode=PONG_OPCODE, mask=True))
+
+    def on_pong_ws(self, data):
+        pass
 
     def on_handshake(self):
         self.trigger("handshake", self)

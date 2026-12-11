@@ -28,6 +28,7 @@ __copyright__ = "Copyright (c) 2008-2024 Hive Solutions Lda."
 __license__ = "Apache License, Version 2.0"
 """ The license for the module """
 
+import struct
 import base64
 import unittest
 
@@ -72,6 +73,99 @@ class WSProtocolTest(unittest.TestCase):
         # specification asks a client to offer in the handshake
         self.assertEqual(len(base64.b64decode(result)), 16)
         self.assertNotEqual(result, ws.WSProtocol._key())
+
+    def test_on_data(self):
+        self._handshake()
+
+        self.protocol.on_data(netius.common.encode_ws(b"Hello World", mask=False))
+
+        # a data frame is delivered as a message, without any frame being
+        # sent back to the server
+        self.assertEqual(self.messages, [b"Hello World"])
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.closed, [])
+
+    def test_on_data_close(self):
+        self._handshake()
+        close = netius.common.encode_ws(
+            struct.pack("!H", 1000), opcode=ws.CLOSE_OPCODE, mask=False
+        )
+        frame = netius.common.encode_ws(b"Hello World", mask=False)
+
+        self.protocol.on_data(close + frame)
+
+        # the close frame is answered with one echoing its code and the
+        # protocol is closed, so the frame that follows it (and the close
+        # frame itself) never reach the handler of the messages
+        self.assertEqual(self._frames(), [(ws.CLOSE_OPCODE, struct.pack("!H", 1000))])
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.closed, [self.protocol])
+
+    def test_on_data_ping(self):
+        self._handshake()
+        ping = netius.common.encode_ws(b"beat", opcode=ws.PING_OPCODE, mask=False)
+        frame = netius.common.encode_ws(b"Hello World", mask=False)
+
+        self.protocol.on_data(ping + frame)
+
+        # the ping frame is answered with a pong one carrying its payload,
+        # and the parsing goes on with the frame that follows it
+        self.assertEqual(self._frames(), [(ws.PONG_OPCODE, b"beat")])
+        self.assertEqual(self.messages, [b"Hello World"])
+        self.assertEqual(self.closed, [])
+
+    def test_on_data_pong(self):
+        self._handshake()
+
+        self.protocol.on_data(
+            netius.common.encode_ws(b"beat", opcode=ws.PONG_OPCODE, mask=False)
+        )
+
+        # a pong frame answers a ping that the client sent, so there's
+        # nothing to be delivered nor to be sent back for it
+        self.assertEqual(self.messages, [])
+        self.assertEqual(self.sent, [])
+
+    def test_on_close_ws(self):
+        self._handshake()
+
+        self.protocol.on_close_ws(struct.pack("!H", 1001) + b"going away")
+
+        # the code of the close frame is echoed without the reason that the
+        # server attached to it, in a frame that is masked as every frame
+        # that a client sends, and the protocol is closed
+        self.assertEqual(self._frames(), [(ws.CLOSE_OPCODE, struct.pack("!H", 1001))])
+        self.assertEqual(netius.legacy.ord(self.sent[0][1]) & 0x80, 0x80)
+        self.assertEqual(self.closed, [self.protocol])
+
+    def test_on_close_ws_empty(self):
+        self._handshake()
+
+        self.protocol.on_close_ws(b"")
+
+        # a close frame without a code is answered with an empty one, as
+        # there's no code to be echoed back to the server
+        self.assertEqual(self._frames(), [(ws.CLOSE_OPCODE, b"")])
+        self.assertEqual(self.closed, [self.protocol])
+
+    def test_on_ping_ws(self):
+        self._handshake()
+
+        self.protocol.on_ping_ws(b"beat")
+
+        # a ping frame is answered with a pong one carrying its payload,
+        # masked as every frame that a client sends
+        self.assertEqual(self._frames(), [(ws.PONG_OPCODE, b"beat")])
+        self.assertEqual(netius.legacy.ord(self.sent[0][1]) & 0x80, 0x80)
+
+    def test_on_pong_ws(self):
+        self._handshake()
+
+        self.protocol.on_pong_ws(b"beat")
+
+        # nothing is sent back for a pong frame, which is already an answer
+        self.assertEqual(self.sent, [])
+        self.assertEqual(self.closed, [])
 
     def test_add_buffer(self):
         self.protocol.add_buffer(b"first")
@@ -155,3 +249,28 @@ class WSProtocolTest(unittest.TestCase):
         # an accept key that does not follow from the key that was offered
         # is refused, as it does not prove that the peer read the request
         self.assertRaises(netius.SecurityError, self.protocol.validate_key)
+
+    def _handshake(self):
+        # marks the handshake of the protocol as done, replacing the sending
+        # by an operation that records the frames and gathering both the
+        # messages and the closing that the protocol triggers
+        self.protocol.handshake = True
+        self.sent = []
+        self.messages = []
+        self.closed = []
+        self.protocol.send = lambda data, **kwargs: self.sent.append(
+            netius.legacy.bytes(data)
+        )
+        self.protocol.bind("message", lambda protocol, data: self.messages.append(data))
+        self.protocol.bind("close", lambda protocol: self.closed.append(protocol))
+
+    def _frames(self):
+        # decodes the frames that were sent to the server into a sequence
+        # of operation code and payload pairs, unmasking their payload
+        frames = []
+        data = b"".join(self.sent)
+        while data:
+            opcode = netius.legacy.ord(data[0]) & 0x0F
+            decoded, data = netius.common.decode_ws(data)
+            frames.append((opcode, decoded))
+        return frames
