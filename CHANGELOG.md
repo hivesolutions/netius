@@ -9,11 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-* Hooks for the ping, pong and close frames received by the WebSocket server and client, so that a subclass may change how they're answered - [#141](https://github.com/hivesolutions/netius/issues/141)
+*
 
 ### Changed
 
 *
+
+### Fixed
+
+*
+
+## [1.67.0] - 2026-12-11
+
+### Added
+
+* Hooks for the ping, pong and close frames received by the WebSocket server and client, so that a subclass may change how they're answered - [#141](https://github.com/hivesolutions/netius/issues/141)
 
 ### Fixed
 
