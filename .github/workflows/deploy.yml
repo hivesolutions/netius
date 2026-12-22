@@ -9,7 +9,7 @@ jobs:
     timeout-minutes: 10
     strategy:
       matrix:
-        python-version: [3.14]
+        python-version: [3.15]
     runs-on: ubuntu-latest
     container: python:${{ matrix.python-version }}
     steps:
@@ -25,7 +25,7 @@ jobs:
         run: |
           pip install black
           black . --check
-        if: matrix.python-version == '3.14'
+        if: matrix.python-version == '3.15'
       - name: Run unit tests
         run: |
           pip install pytest
