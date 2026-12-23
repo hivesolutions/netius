@@ -70,11 +70,7 @@ class StubsTest(unittest.TestCase):
             ast.parse(self._read(path), path)
 
     def test_stubs_newlines(self):
-        invalid = [
-            path
-            for path in self._stubs()
-            if b"\n" in self._read(path).replace(b"\r\n", b"")
-        ]
+        invalid = [path for path in self._stubs() if b"\r" in self._read(path)]
 
         self.assertEqual(invalid, [])
 
