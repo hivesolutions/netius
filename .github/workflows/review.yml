@@ -75,8 +75,8 @@ jobs:
                Python 2.7 and on Python 3.14 alike, no annotations in the `.py`
                files (they belong in the `.pyi` stub beside the module, which
                mirrors it in source order, writes defaults as `...` and omits
-               the return of `None`), the black formatting, the CRLF line
-               endings of the files kept as they are, the module docstring that
+               the return of `None`), the black formatting, LF as the line
+               ending of every file, the module docstring that
                opens with the dotted name of the module, `not item in list` and
                `item == None`, the commenting style of the project, and the
                version of `setup.py` not bumped.
