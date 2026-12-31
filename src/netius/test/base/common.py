@@ -2374,19 +2374,28 @@ class BaseTest(unittest.TestCase):
             if not poll_c.test():
                 continue
 
-            for timeout in (-1, 60):
+            for timeout, pause, expected in (
+                (-1, common.ACCEPT_TIMEOUT, common.POLL_TIMEOUT),
+                (60, common.ACCEPT_TIMEOUT, common.POLL_TIMEOUT),
+                (0.5, common.ACCEPT_TIMEOUT, 0.5),
+                (0.2, 0.1, 0.1),
+            ):
                 loop = netius.Base(poll=poll_c, level=logging.CRITICAL)
                 _socket, client = self._make_service(loop, timeout=timeout)
                 try:
-                    loop._socket_pause(_socket)
+                    with mock.patch.object(loop, "warning") as warning:
+                        loop._socket_pause(_socket, timeout=pause)
 
                     # a poll that blocks for longer than the pause would hold
                     # back the resuming, or never get to it, as a socket that is
-                    # paused is not able to wake it up
-                    self.assertEqual(loop.poll.timeout, common.POLL_TIMEOUT)
+                    # paused is not able to wake it up, so its timeout is lowered
+                    # and that is reported, as it may have been configured
+                    lowered = not expected == timeout
+                    self.assertEqual(loop.poll.timeout, expected)
+                    self.assertEqual(warning.call_count, 2 if lowered else 1)
                     self.assertEqual(loop.is_sub_read(_socket), False)
 
-                    current = common.time.time() + common.ACCEPT_TIMEOUT
+                    current = common.time.time() + pause
                     with mock.patch.object(common.time, "time", return_value=current):
                         loop._delays()
 
@@ -2402,7 +2411,7 @@ class BaseTest(unittest.TestCase):
             self.skipTest("Skipping test: mock unavailable")
 
         loop = netius.Base()
-        _socket, client = self._make_service(loop)
+        _socket, client = self._make_service(loop, timeout=0.5)
         try:
             # some of the errors are never reported by the accepting, so the
             # pause has to be, once for each one that effectively happens

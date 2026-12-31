@@ -4701,13 +4701,18 @@ class AbstractBase(observer.Observable):
         if not self.is_sub_read(_socket):
             return
 
-        # in case the poll may block for longer than the pause the default
-        # timeout is used from now on, otherwise the socket would be resumed
-        # too late or even never (no timeout), note that the lack of a timeout
-        # is represented as an unset value by some of the polls
+        # in case the poll may block for longer than the pause its timeout is
+        # lowered from now on, otherwise the socket would be resumed too late or
+        # even never (no timeout), note that the lack of a timeout is represented
+        # as an unset value by some of the polls
         timeout_p = self.poll.timeout
         if timeout_p == None or timeout_p < 0 or timeout_p > timeout:
-            self.poll.timeout = POLL_TIMEOUT
+            self.poll.timeout = min(timeout, POLL_TIMEOUT)
+            self.warning(
+                "Lowering poll timeout from %s to %.2f seconds",
+                timeout_p,
+                self.poll.timeout,
+            )
 
         def resume():
             # verifies that the socket is still registered in the poll, as
