@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 * A connection that fails while it's being accepted no longer leaves the ones behind it waiting, which could stop a server from accepting connections until it was restarted - [#143](https://github.com/hivesolutions/netius/issues/143)
 * A server that runs out of file descriptors now resumes accepting connections once they're available again, without using the processor at its fullest meanwhile - [#143](https://github.com/hivesolutions/netius/issues/143)
+* A flood of new connections no longer holds back the ones that are already established - [#143](https://github.com/hivesolutions/netius/issues/143)
 
 ## [1.67.0] - 2026-12-11
 

@@ -33,6 +33,7 @@ import ssl
 import sys
 import errno
 import socket
+import struct
 import tempfile
 import datetime
 import unittest
@@ -1548,6 +1549,119 @@ class BaseTest(unittest.TestCase):
         finally:
             loop.close()
 
+    def test_on_read_s_limit(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        loop = netius.Base()
+        try:
+            # a peer that connects faster than it's handled never lets the
+            # queue get empty, regardless of its connections failing or not
+            for side_effect in (None, ValueError("broken")):
+                _socket = mock.MagicMock()
+                _socket.accept.return_value = (mock.MagicMock(), ("1.2.3.4", 1234))
+
+                with mock.patch.object(loop, "_socket_renew") as renew:
+                    on_socket_c, _on_expected_s, _on_exception_s, pause = self._read_s(
+                        loop, _socket, side_effect=side_effect
+                    )
+
+                # the pass ends at the limit, so that the other sockets and the
+                # timers are handled, with the socket renewed for the remaining
+                # connections to be notified again
+                self.assertEqual(on_socket_c.call_count, common.ACCEPT_LIMIT)
+                self.assertEqual(renew.call_count, 1)
+                self.assertEqual(pause.called, False)
+
+            _socket = mock.MagicMock()
+            _socket.accept.side_effect = socket.error(errno.EWOULDBLOCK, "error")
+
+            # a queue that got empty has nothing left to be notified about
+            with mock.patch.object(loop, "_socket_renew") as renew:
+                self._read_s(loop, _socket)
+
+            self.assertEqual(renew.called, False)
+        finally:
+            loop.close()
+
+    def test_on_read_s_ssl(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        loop = netius.Base()
+        _socket, client = self._make_service(loop, ssl=True)
+        other = socket.create_connection(_socket.getsockname())
+        try:
+            accepted = []
+            service = mock.MagicMock()
+            service.on_socket_c.side_effect = lambda s, a: accepted.append(s)
+            ssl_accept = loop._ssl_accept
+            wrapped = []
+
+            def fail_first(_socket, socket_c):
+                wrapped.append(socket_c)
+                if len(wrapped) == 1:
+                    raise socket.error(errno.ETIMEDOUT, "error")
+                return ssl_accept(_socket, socket_c)
+
+            # an error of the wrapping belongs to the connection, even when its
+            # code says nothing about it, so the socket is not paused for it
+            with mock.patch.object(loop, "_ssl_accept", fail_first):
+                with mock.patch.object(loop, "on_exception_s") as on_exception_s:
+                    with mock.patch.object(loop, "_socket_pause") as pause:
+                        self._read_until(loop, _socket, service, accepted)
+
+            self.assertEqual(on_exception_s.call_count, 1)
+            self.assertEqual(pause.called, False)
+            self.assertEqual(wrapped[0].fileno(), -1)
+            self.assertEqual(len(accepted), 1)
+            self.assertEqual(isinstance(accepted[0], ssl.SSLSocket), True)
+            accepted[0].close()
+        finally:
+            loop.unsub_all(_socket)
+            other.close()
+            client.close()
+            _socket.close()
+            loop.close()
+
+    def test_on_read_s_ssl_reset(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        loop = netius.Base()
+        _socket, client = self._make_service(loop, ssl=True)
+        other = None
+        try:
+            # the first of the clients resets the connection while it's in the
+            # queue, for which each one of the systems raises its own error
+            client.setsockopt(
+                socket.SOL_SOCKET, socket.SO_LINGER, struct.pack("ii", 1, 0)
+            )
+            client.close()
+            other = socket.create_connection(_socket.getsockname())
+
+            accepted = []
+            service = mock.MagicMock()
+            service.on_socket_c.side_effect = lambda s, a: accepted.append(a)
+
+            with mock.patch.object(loop, "on_exception_s"):
+                with mock.patch.object(loop, "_socket_pause") as pause:
+                    self._read_until(
+                        loop, _socket, service, accepted, address=other.getsockname()
+                    )
+
+            # none of them is able to have the socket paused, otherwise a peer
+            # could keep the service from accepting connections
+            self.assertEqual(pause.called, False)
+            self.assertEqual(accepted[-1], other.getsockname())
+        finally:
+            loop.unsub_all(_socket)
+            if other:
+                other.close()
+            client.close()
+            _socket.close()
+            loop.close()
+
     def test_record_closed(self):
         loop = netius.Base()
         buffer = common.AbstractBase._DIAG_CLOSED
@@ -2250,6 +2364,26 @@ class BaseTest(unittest.TestCase):
                 _socket.close()
                 loop.close()
 
+    def test__socket_pause_blocking(self):
+        for poll_c in common.POLL_ORDER:
+            if not poll_c.test():
+                continue
+
+            loop = netius.Base(poll=poll_c)
+            _socket, client = self._make_service(loop, timeout=-1)
+            try:
+                loop._socket_pause(_socket)
+
+                # a poll with no timeout may never get to resume the socket, so
+                # it must be kept subscribed or the service would go deaf
+                self.assertEqual(loop.is_sub_read(_socket), True)
+                self.assertEqual(len(loop._delayed), 0)
+            finally:
+                loop.unsub_all(_socket)
+                client.close()
+                _socket.close()
+                loop.close()
+
     def test__socket_pause_closed(self):
         for poll_c in common.POLL_ORDER:
             if not poll_c.test():
@@ -2274,6 +2408,38 @@ class BaseTest(unittest.TestCase):
                 self.assertEqual(len(loop._delayed), 1)
             finally:
                 client.close()
+                loop.close()
+
+    def test__socket_renew(self):
+        for poll_c in common.POLL_ORDER:
+            if not poll_c.test():
+                continue
+
+            loop = netius.Base(poll=poll_c)
+            _socket, client = self._make_service(loop)
+            try:
+                self.assertEqual(_socket in loop.poll.poll()[0], True)
+
+                # an edge based poll does not notify twice about the connection
+                # that was left in the queue
+                loop.poll.timeout = 0
+                self.assertEqual(_socket in loop.poll.poll()[0], not loop.is_edge())
+
+                loop._socket_renew(_socket)
+
+                # unless the socket is renewed, with no need for another one to
+                # arrive meanwhile
+                loop.poll.timeout = 5
+                self.assertEqual(_socket in loop.poll.poll()[0], True)
+
+                loop.unsub_all(_socket)
+                loop._socket_renew(_socket)
+
+                # a service that was closed is not subscribed again
+                self.assertEqual(loop.is_sub_read(_socket), False)
+            finally:
+                client.close()
+                _socket.close()
                 loop.close()
 
     def test__ssl_init(self):
@@ -2754,6 +2920,29 @@ class BaseTest(unittest.TestCase):
         finally:
             loop.close()
 
+    def test__ssl_accept(self):
+        loop = netius.Base()
+        _socket, client = self._make_service(loop, ssl=True)
+        try:
+            self.assertEqual(_socket in loop.poll.poll()[0], True)
+            socket_c, _address = socket.socket.accept(_socket)
+            socket_c = loop._ssl_accept(_socket, socket_c)
+            try:
+                # the socket is the one that the accept operation of a secure
+                # service socket creates, with the handshake still to be done
+                self.assertEqual(isinstance(socket_c, ssl.SSLSocket), True)
+                self.assertEqual(socket_c.context, _socket.context)
+                self.assertEqual(socket_c.server_side, True)
+                self.assertEqual(socket_c.do_handshake_on_connect, False)
+                self.assertNotEqual(socket_c._sslobj, None)
+            finally:
+                socket_c.close()
+        finally:
+            loop.unsub_all(_socket)
+            client.close()
+            _socket.close()
+            loop.close()
+
     def test__ssl_handshake(self):
         if mock == None:
             self.skipTest("Skipping test: mock unavailable")
@@ -2970,13 +3159,24 @@ class BaseTest(unittest.TestCase):
                     loop.on_read_s(_socket, service)
         return service.on_socket_c, on_expected_s, on_exception_s, pause
 
-    def _make_service(self, loop):
+    def _read_until(self, loop, _socket, service, accepted, address=None):
+        # runs the accepting for as long as the expected connection does not
+        # arrive, as it may take more than one notification to get to it
+        for _index in range(10):
+            if accepted and address in (None, accepted[-1]):
+                break
+            loop.poll.poll()
+            loop.on_read_s(_socket, service)
+
+    def _make_service(self, loop, ssl=False, timeout=5):
         # builds a service socket subscribed in the (open) poll of the loop,
         # together with a client that is left waiting in the queue of it
-        _socket = loop.socket_tcp()
+        _socket = loop.socket_tcp(
+            ssl=ssl, key_file=common.SSL_KEY_PATH, cer_file=common.SSL_CER_PATH
+        )
         _socket.bind(("127.0.0.1", 0))
         _socket.listen(5)
-        loop.poll.open(timeout=5)
+        loop.poll.open(timeout=timeout)
         loop.sub_all(_socket)
         client = socket.create_connection(_socket.getsockname())
         return _socket, client

@@ -790,6 +790,73 @@ class StreamServerTest(unittest.TestCase):
             self.assertEqual(on_socket_c.called, False)
             self.assertEqual(pause.called, paused)
 
+    def test_on_read_s_limit(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        # a peer that connects faster than it's handled never lets the queue
+        # get empty, regardless of its connections failing or not
+        for side_effect in (None, ValueError("broken")):
+            _socket = mock.MagicMock()
+            _socket.accept.return_value = (mock.MagicMock(), ("1.2.3.4", 1234))
+
+            with mock.patch.object(self.server, "_socket_renew") as renew:
+                on_socket_c, _on_expected_s, _on_exception_s, pause = self._read_s(
+                    _socket, side_effect=side_effect
+                )
+
+            # the pass ends at the limit, so that the other sockets and the
+            # timers are handled, with the socket renewed for the remaining
+            # connections to be notified again
+            self.assertEqual(on_socket_c.call_count, common.ACCEPT_LIMIT)
+            self.assertEqual(renew.call_count, 1)
+            self.assertEqual(pause.called, False)
+
+        _socket = mock.MagicMock()
+        _socket.accept.side_effect = socket.error(errno.EWOULDBLOCK, "error")
+
+        # a queue that got empty has nothing left to be notified about
+        with mock.patch.object(self.server, "_socket_renew") as renew:
+            self._read_s(_socket)
+
+        self.assertEqual(renew.called, False)
+
+    def test_on_read_s_ssl(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        _socket = self.server.socket_tcp(
+            ssl=True, key_file=common.SSL_KEY_PATH, cer_file=common.SSL_CER_PATH
+        )
+        try:
+            socket_c = mock.MagicMock()
+            accept = [
+                (socket_c, ("1.2.3.4", 1234)),
+                (mock.MagicMock(), ("5.6.7.8", 5678)),
+                socket.error(errno.EWOULDBLOCK, "error"),
+            ]
+
+            with mock.patch.object(socket.socket, "accept", side_effect=accept):
+                with mock.patch.object(
+                    self.server,
+                    "_ssl_accept",
+                    side_effect=[socket.error(errno.ETIMEDOUT, "error"), "secure"],
+                ):
+                    on_socket_c, _on_expected_s, on_exception_s, pause = self._read_s(
+                        _socket
+                    )
+
+            # an error of the wrapping belongs to the connection, even when its
+            # code says nothing about it, so the socket is not paused for it and
+            # the connection behind it is the one that gets handled
+            self.assertEqual(socket_c.close.called, True)
+            self.assertEqual(on_exception_s.call_count, 1)
+            self.assertEqual(pause.called, False)
+            self.assertEqual(on_socket_c.call_count, 1)
+            self.assertEqual(on_socket_c.call_args[0][0], "secure")
+        finally:
+            _socket.close()
+
     def test_on_read(self):
         if mock == None:
             self.skipTest("Skipping test: mock unavailable")

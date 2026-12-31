@@ -766,17 +766,24 @@ class StreamServer(Server):
         Server.serve(self, type=type, *args, **kwargs)
 
     def on_read_s(self, _socket):
-        # iterates continuously accepting the connections that are pending in
-        # the queue, note that an edge based poll does not notify again about
-        # the ones that are left behind, so the failure of a connection must
-        # not prevent the ones that follow it from being accepted, an SSL error
-        # is always one of these as it's raised by the wrapping of a socket
-        # that has already left the queue
-        while True:
+        # a secure service socket wraps the connection as part of the accept
+        # operation, so both of them are run separately, otherwise it would not
+        # be possible to tell a failure of the connection from one of the socket
+        is_ssl = isinstance(_socket, ssl.SSLSocket) and hasattr(_socket, "context")
+
+        # iterates accepting the connections that are pending in the queue, note
+        # that an edge based poll does not notify again about the ones that are
+        # left behind, so the failure of a connection must not prevent the ones
+        # that follow it from being accepted
+        for _index in range(ACCEPT_LIMIT):
             socket_c = None
             try:
-                socket_c, address = _socket.accept()
+                socket_c, address = (
+                    socket.socket.accept(_socket) if is_ssl else _socket.accept()
+                )
                 try:
+                    if is_ssl:
+                        socket_c = self._ssl_accept(_socket, socket_c)
                     self.on_socket_c(socket_c, address)
                 except Exception:
                     socket_c.close()
@@ -824,6 +831,11 @@ class StreamServer(Server):
                     continue
                 self._socket_pause(_socket)
                 break
+        else:
+            # the limit has been reached and there may be more connections in
+            # the queue, that are left for the next iteration of the loop so
+            # that the remaining sockets and the timers are not held back
+            self._socket_renew(_socket)
 
     def on_write_s(self, _socket):
         pass
