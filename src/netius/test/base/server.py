@@ -625,6 +625,10 @@ class StreamServerTest(unittest.TestCase):
         if mock == None:
             self.skipTest("Skipping test: mock unavailable")
 
+        # the socket of the set up is replaced by the one of the serving, so it
+        # has to be closed beforehand or it would be leaked
+        self.server.socket.close()
+
         # the queue is as large as the default of the infra-structure, unless
         # another size is explicitly asked for
         for kwargs, expected in ((dict(), common.BACKLOG), (dict(backlog=5), 5)):

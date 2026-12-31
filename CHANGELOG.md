@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-*
+* The documentation of the poll timeout covers every failure to accept connections, and not only the lack of file descriptors - [#143](https://github.com/hivesolutions/netius/issues/143)
 
 ### Fixed
 

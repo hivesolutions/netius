@@ -139,7 +139,7 @@ kind of problem is to change the `POLL_TIMEOUT` value to a negative value so tha
 LEVEL=DEBUG POLL_TIMEOUT=-1 BASE_PATH=/ python -m netius.extra.file
 ```
 
-Note that the loop no longer blocks once the process runs out of file descriptors, as the poll timeout is lowered so that new connections may be accepted later on, look for a "Lowering poll timeout" message in the log.
-
 Then try to extract a really large file from this server (eg: 1.0 GB) and see if it is able to serve it
 without any problems.
+
+Note that the loop no longer blocks once accepting connections fails for a reason that is not related with the connection itself (eg: no more file descriptors available), as the poll timeout is lowered so that they may be accepted later on, look for a "Lowering poll timeout" message in the log.
