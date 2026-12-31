@@ -4689,9 +4689,6 @@ class AbstractBase(observer.Observable):
         edge based one notifies again about the connections that are pending
         in the queue as soon as the socket is subscribed.
 
-        A poll that blocks until there's activity (negative timeout) gives no
-        guarantee that the socket is resumed, so under it nothing is paused.
-
         :type _socket: Socket
         :param _socket: The service socket that is going to be paused.
         :type timeout: float
@@ -4704,11 +4701,13 @@ class AbstractBase(observer.Observable):
         if not self.is_sub_read(_socket):
             return
 
-        # in case the poll has no timeout the delayed operations are only run
-        # once there's activity in another socket, which may never happen, note
-        # that some of the polls represent it as an unset value
-        if self.poll.timeout == None or self.poll.timeout < 0:
-            return
+        # in case the poll may block for longer than the pause the default
+        # timeout is used from now on, otherwise the socket would be resumed
+        # too late or even never (no timeout), note that the lack of a timeout
+        # is represented as an unset value by some of the polls
+        timeout_p = self.poll.timeout
+        if timeout_p == None or timeout_p < 0 or timeout_p > timeout:
+            self.poll.timeout = POLL_TIMEOUT
 
         def resume():
             # verifies that the socket is still registered in the poll, as
@@ -4717,6 +4716,7 @@ class AbstractBase(observer.Observable):
                 return
             self.sub_read(_socket)
 
+        self.warning("Pausing service socket for %.2f seconds", timeout)
         self.unsub_read(_socket)
         self.delay(resume, timeout=timeout)
 

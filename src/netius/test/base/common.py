@@ -34,6 +34,7 @@ import sys
 import errno
 import socket
 import struct
+import logging
 import tempfile
 import datetime
 import unittest
@@ -2326,8 +2327,8 @@ class BaseTest(unittest.TestCase):
             if not poll_c.test():
                 continue
 
-            loop = netius.Base(poll=poll_c)
-            _socket, client = self._make_service(loop)
+            loop = netius.Base(poll=poll_c, level=logging.CRITICAL)
+            _socket, client = self._make_service(loop, timeout=0.5)
             try:
                 self.assertEqual(_socket in loop.poll.poll()[0], True)
 
@@ -2336,6 +2337,7 @@ class BaseTest(unittest.TestCase):
                 # while paused the socket is not notified, even though there's
                 # a connection in the queue, so that a level based poll does
                 # not spin on it
+                self.assertEqual(loop.poll.timeout, 0.5)
                 loop.poll.timeout = 0
                 self.assertEqual(loop.is_sub_read(_socket), False)
                 self.assertEqual(_socket in loop.poll.poll()[0], False)
@@ -2365,31 +2367,62 @@ class BaseTest(unittest.TestCase):
                 loop.close()
 
     def test__socket_pause_blocking(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
         for poll_c in common.POLL_ORDER:
             if not poll_c.test():
                 continue
 
-            loop = netius.Base(poll=poll_c)
-            _socket, client = self._make_service(loop, timeout=-1)
-            try:
+            for timeout in (-1, 60):
+                loop = netius.Base(poll=poll_c, level=logging.CRITICAL)
+                _socket, client = self._make_service(loop, timeout=timeout)
+                try:
+                    loop._socket_pause(_socket)
+
+                    # a poll that blocks for longer than the pause would hold
+                    # back the resuming, or never get to it, as a socket that is
+                    # paused is not able to wake it up
+                    self.assertEqual(loop.poll.timeout, common.POLL_TIMEOUT)
+                    self.assertEqual(loop.is_sub_read(_socket), False)
+
+                    current = common.time.time() + common.ACCEPT_TIMEOUT
+                    with mock.patch.object(common.time, "time", return_value=current):
+                        loop._delays()
+
+                    self.assertEqual(_socket in loop.poll.poll()[0], True)
+                finally:
+                    loop.unsub_all(_socket)
+                    client.close()
+                    _socket.close()
+                    loop.close()
+
+    def test__socket_pause_warning(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        loop = netius.Base()
+        _socket, client = self._make_service(loop)
+        try:
+            # some of the errors are never reported by the accepting, so the
+            # pause has to be, once for each one that effectively happens
+            with mock.patch.object(loop, "warning") as warning:
+                loop._socket_pause(_socket)
                 loop._socket_pause(_socket)
 
-                # a poll with no timeout may never get to resume the socket, so
-                # it must be kept subscribed or the service would go deaf
-                self.assertEqual(loop.is_sub_read(_socket), True)
-                self.assertEqual(len(loop._delayed), 0)
-            finally:
-                loop.unsub_all(_socket)
-                client.close()
-                _socket.close()
-                loop.close()
+            self.assertEqual(warning.call_count, 1)
+        finally:
+            loop.unsub_all(_socket)
+            client.close()
+            _socket.close()
+            loop.close()
 
     def test__socket_pause_closed(self):
         for poll_c in common.POLL_ORDER:
             if not poll_c.test():
                 continue
 
-            loop = netius.Base(poll=poll_c)
+            loop = netius.Base(poll=poll_c, level=logging.CRITICAL)
             _socket, client = self._make_service(loop)
             try:
                 loop._socket_pause(_socket)
