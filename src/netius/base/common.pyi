@@ -52,6 +52,7 @@ SSL_ERROR_CERT_ALREADY_IN_HASH_TABLE: int
 POLL_ORDER: tuple[type[Poll], ...]
 SILENT_ERRORS: tuple[int, ...]
 VALID_ERRORS: tuple[int, ...]
+ACCEPT_END_ERRORS: tuple[int, ...]
 SSL_SILENT_ERRORS: tuple[int, ...]
 SSL_VALID_ERRORS: tuple[int, ...]
 SSL_ERROR_NAMES: dict[int, str]
@@ -76,6 +77,7 @@ DIAG_CLOSED_MAX: int
 KEEPALIVE_TIMEOUT: int
 KEEPALIVE_INTERVAL: int
 KEEPALIVE_COUNT: int
+ACCEPT_TIMEOUT: float
 ALLOW_BLOCK: bool
 LOG_FORMAT: str
 TRACE_FORMAT: str
@@ -518,6 +520,7 @@ class AbstractBase(Observable):
     def _socket_option(
         self, _socket: socket, level: int, option: int | None, value: int
     ) -> bool: ...
+    def _socket_pause(self, _socket: socket, timeout: float = ...): ...
     def _ssl_init(self, strict: bool = ..., env: bool = ...): ...
     def _ssl_destroy(self): ...
     def _ssl_reload(self): ...

@@ -651,20 +651,42 @@ class StreamServerTest(unittest.TestCase):
         if mock == None:
             self.skipTest("Skipping test: mock unavailable")
 
-        _socket = mock.MagicMock()
-        socket_c = mock.MagicMock()
-        _socket.accept.side_effect = [(socket_c, ("1.2.3.4", 1234))]
-
-        with mock.patch.object(
-            self.server, "on_socket_c", side_effect=ValueError("broken")
+        # a failure of the service belongs to the connection being handled
+        # whatever its origin is, even the lack of descriptors, as it was
+        # already taken out of the queue
+        for error, expected, exception in (
+            (ssl.SSLError(ssl.SSL_ERROR_EOF), True, False),
+            (ssl.SSLError(ssl.SSL_ERROR_WANT_READ), False, False),
+            (ssl.SSLError(ssl.SSL_ERROR_SSL), False, True),
+            (socket.error(errno.ECONNRESET, "error"), True, False),
+            (socket.error(errno.EAGAIN, "error"), False, False),
+            (socket.error(errno.EMFILE, "error"), False, True),
+            (ValueError("broken"), False, True),
         ):
-            with mock.patch.object(self.server, "on_exception_s") as on_exception_s:
-                self.server.on_read_s(_socket)
+            _socket = mock.MagicMock()
+            first, second = mock.MagicMock(), mock.MagicMock()
+            _socket.accept.side_effect = [
+                (first, ("1.2.3.4", 1234)),
+                (second, ("5.6.7.8", 5678)),
+                socket.error(errno.EWOULDBLOCK, "error"),
+            ]
 
-        # a socket that the service refused is closed rather than leaked, and
-        # the failure is still reported as the exception that it is
-        self.assertEqual(socket_c.close.called, True)
-        self.assertEqual(on_exception_s.called, True)
+            on_socket_c, on_expected_s, on_exception_s, pause = self._read_s(
+                _socket, side_effect=[error, None]
+            )
+
+            # a socket that the service refused is closed rather than leaked,
+            # and the failure is still reported as what it is
+            self.assertEqual(first.close.called, True)
+            self.assertEqual(on_expected_s.call_count, 1 if expected else 0)
+            self.assertEqual(on_exception_s.call_count, 1 if exception else 0)
+
+            # the connection behind it is accepted in the same pass, as an
+            # edge based poll would never notify about it again
+            self.assertEqual(on_socket_c.call_count, 2)
+            self.assertEqual(on_socket_c.call_args_list[1][0][0], second)
+            self.assertEqual(second.close.called, False)
+            self.assertEqual(pause.called, False)
 
     def test_on_read_s_error(self):
         if mock == None:
@@ -682,11 +704,12 @@ class StreamServerTest(unittest.TestCase):
             (ValueError("broken"), False, True),
         ):
             _socket = mock.MagicMock()
-            _socket.accept.side_effect = error
+            _socket.accept.side_effect = [
+                error,
+                socket.error(errno.EWOULDBLOCK, "error"),
+            ]
 
-            with mock.patch.object(self.server, "on_expected_s") as on_expected_s:
-                with mock.patch.object(self.server, "on_exception_s") as on_exception_s:
-                    self.server.on_read_s(_socket)
+            _on_socket_c, on_expected_s, on_exception_s, _pause = self._read_s(_socket)
 
             self.assertEqual(on_expected_s.called, expected)
             self.assertEqual(on_exception_s.called, exception)
@@ -694,7 +717,63 @@ class StreamServerTest(unittest.TestCase):
         _socket = mock.MagicMock()
         _socket.accept.side_effect = KeyboardInterrupt()
 
-        self.assertRaises(KeyboardInterrupt, self.server.on_read_s, _socket)
+        self.assertRaises(KeyboardInterrupt, self._read_s, _socket)
+
+    def test_on_read_s_aborted(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        # these are the failures of the accept operation that belong to the
+        # connection at the head of the queue, either dropped by the peer
+        # or refused while its socket was being wrapped
+        for error in (
+            socket.error(errno.ECONNABORTED, "error"),
+            socket.error(errno.ECONNRESET, "error"),
+            ssl.SSLError(ssl.SSL_ERROR_EOF, "error"),
+            ssl.SSLError(errno.ENOTCONN, "error"),
+        ):
+            _socket = mock.MagicMock()
+            socket_c = mock.MagicMock()
+            _socket.accept.side_effect = [
+                error,
+                (socket_c, ("1.2.3.4", 1234)),
+                socket.error(errno.EWOULDBLOCK, "error"),
+            ]
+
+            on_socket_c, _on_expected_s, _on_exception_s, pause = self._read_s(_socket)
+
+            # the connection behind it is accepted in the same pass, with no
+            # need to wait for the socket to be read again
+            self.assertEqual(on_socket_c.call_count, 1)
+            self.assertEqual(on_socket_c.call_args[0][0], socket_c)
+            self.assertEqual(pause.called, False)
+
+    def test_on_read_s_exhausted(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        # a failure that is not of a connection leaves the queue as it was,
+        # so going on would spin while leaving would strand it, meaning that
+        # the socket is paused for the operation to be tried again later
+        for error, paused in (
+            (socket.error(errno.EMFILE, "error"), True),
+            (socket.error(errno.ENFILE, "error"), True),
+            (socket.error(errno.ENOBUFS, "error"), True),
+            (socket.error(errno.EPERM, "error"), True),
+            (ValueError("broken"), True),
+            (socket.error(errno.EWOULDBLOCK, "error"), False),
+            (socket.error(errno.EBADF, "error"), False),
+        ):
+            _socket = mock.MagicMock()
+            _socket.accept.side_effect = error
+
+            on_socket_c, _on_expected_s, _on_exception_s, pause = self._read_s(_socket)
+
+            # an empty queue and a closed socket have nothing to be tried
+            # again, so for them the socket is left as it is
+            self.assertEqual(_socket.accept.call_count, 1)
+            self.assertEqual(on_socket_c.called, False)
+            self.assertEqual(pause.called, paused)
 
     def test_on_read(self):
         if mock == None:
@@ -991,6 +1070,18 @@ class StreamServerTest(unittest.TestCase):
         # a socket that is no longer associated with a connection must be
         # gracefully ignored, as the connection may already be gone
         self.server.on_socket_d(socket.socket())
+
+    def _read_s(self, _socket, side_effect=None):
+        # runs the accepting of the connections of the service socket, with
+        # the handlers replaced so that the calls to them may be verified
+        with mock.patch.object(
+            self.server, "on_socket_c", side_effect=side_effect
+        ) as on_socket_c:
+            with mock.patch.object(self.server, "on_expected_s") as on_expected_s:
+                with mock.patch.object(self.server, "on_exception_s") as on_exception_s:
+                    with mock.patch.object(self.server, "_socket_pause") as pause:
+                        self.server.on_read_s(_socket)
+        return on_socket_c, on_expected_s, on_exception_s, pause
 
     def _make_served(self, ssl_host=None, ssl_fingerprint=None, ssl_dump=None):
         # settles the values of the verification of the peer, which a service

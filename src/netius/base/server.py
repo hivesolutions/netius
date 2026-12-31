@@ -766,39 +766,64 @@ class StreamServer(Server):
         Server.serve(self, type=type, *args, **kwargs)
 
     def on_read_s(self, _socket):
-        try:
-            while True:
+        # iterates continuously accepting the connections that are pending in
+        # the queue, note that an edge based poll does not notify again about
+        # the ones that are left behind, so the failure of a connection must
+        # not prevent the ones that follow it from being accepted, an SSL error
+        # is always one of these as it's raised by the wrapping of a socket
+        # that has already left the queue
+        while True:
+            socket_c = None
+            try:
                 socket_c, address = _socket.accept()
                 try:
                     self.on_socket_c(socket_c, address)
                 except Exception:
                     socket_c.close()
                     raise
-        except ssl.SSLError as error:
-            error_v = error.args[0] if error.args else None
-            error_m = (
-                error.reason.upper().replace(" ", "_")
-                if not error_v in SSL_VALID_ERRORS
-                and hasattr(error, "reason")
-                and error.reason
-                else (
-                    self._ssl_reason(error) if not error_v in SSL_VALID_ERRORS else None
+            except ssl.SSLError as error:
+                error_v = error.args[0] if error.args else None
+                error_m = (
+                    error.reason.upper().replace(" ", "_")
+                    if not error_v in SSL_VALID_ERRORS
+                    and hasattr(error, "reason")
+                    and error.reason
+                    else (
+                        self._ssl_reason(error)
+                        if not error_v in SSL_VALID_ERRORS
+                        else None
+                    )
                 )
-            )
-            if error_v in SSL_SILENT_ERRORS or error_m in SSL_SILENT_REASONS:
-                self.on_expected_s(error)
-            elif not error_v in SSL_VALID_ERRORS and not error_m in SSL_VALID_REASONS:
-                self.on_exception_s(error)
-        except socket.error as error:
-            error_v = error.args[0] if error.args else None
-            if error_v in SILENT_ERRORS:
-                self.on_expected_s(error)
-            elif not error_v in VALID_ERRORS:
-                self.on_exception_s(error)
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as exception:
-            self.on_exception_s(exception)
+                if error_v in SSL_SILENT_ERRORS or error_m in SSL_SILENT_REASONS:
+                    self.on_expected_s(error)
+                elif (
+                    not error_v in SSL_VALID_ERRORS and not error_m in SSL_VALID_REASONS
+                ):
+                    self.on_exception_s(error)
+            except socket.error as error:
+                error_v = error.args[0] if error.args else None
+                if error_v in SILENT_ERRORS:
+                    self.on_expected_s(error)
+                elif not error_v in VALID_ERRORS:
+                    self.on_exception_s(error)
+
+                # in case the error belongs to a connection, that has already
+                # left the queue, proceeds with the next one, otherwise there's
+                # either nothing else to be accepted or the accept operation is
+                # not currently possible and must be tried again later
+                if not socket_c == None or error_v in SILENT_ERRORS:
+                    continue
+                if not error_v in ACCEPT_END_ERRORS:
+                    self._socket_pause(_socket)
+                break
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exception:
+                self.on_exception_s(exception)
+                if not socket_c == None:
+                    continue
+                self._socket_pause(_socket)
+                break
 
     def on_write_s(self, _socket):
         pass
