@@ -13,6 +13,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+*
+
+### Fixed
+
+*
+
+## [1.67.1] - 2026-12-31
+
+### Changed
+
 * Python 3.10, 3.12 and 3.15 in the continuous integration pipeline
 * Releases built on Python 3.15
 * Line endings of the files normalized to LF
