@@ -125,7 +125,7 @@ class Server(Base):
         ssl_fingerprint=None,
         ssl_dump=False,
         setuid=None,
-        backlog=socket.SOMAXCONN,
+        backlog=BACKLOG,
         load=True,
         start=True,
         env=False,
@@ -766,39 +766,9 @@ class StreamServer(Server):
         Server.serve(self, type=type, *args, **kwargs)
 
     def on_read_s(self, _socket):
-        try:
-            while True:
-                socket_c, address = _socket.accept()
-                try:
-                    self.on_socket_c(socket_c, address)
-                except Exception:
-                    socket_c.close()
-                    raise
-        except ssl.SSLError as error:
-            error_v = error.args[0] if error.args else None
-            error_m = (
-                error.reason.upper().replace(" ", "_")
-                if not error_v in SSL_VALID_ERRORS
-                and hasattr(error, "reason")
-                and error.reason
-                else (
-                    self._ssl_reason(error) if not error_v in SSL_VALID_ERRORS else None
-                )
-            )
-            if error_v in SSL_SILENT_ERRORS or error_m in SSL_SILENT_REASONS:
-                self.on_expected_s(error)
-            elif not error_v in SSL_VALID_ERRORS and not error_m in SSL_VALID_REASONS:
-                self.on_exception_s(error)
-        except socket.error as error:
-            error_v = error.args[0] if error.args else None
-            if error_v in SILENT_ERRORS:
-                self.on_expected_s(error)
-            elif not error_v in VALID_ERRORS:
-                self.on_exception_s(error)
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as exception:
-            self.on_exception_s(exception)
+        # the handling is the one of the base service sockets, with the
+        # server itself as the service that takes the connections
+        Base.on_read_s(self, _socket, self)
 
     def on_write_s(self, _socket):
         pass

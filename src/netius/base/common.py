@@ -164,6 +164,17 @@ VALID_ERRORS = (
 """ List containing the complete set of error that represent
 non ready operations in a non blocking socket """
 
+ACCEPT_END_ERRORS = (
+    errno.EWOULDBLOCK,
+    errno.EAGAIN,
+    errno.EBADF,
+    errno.ENOTSOCK,
+    WSAEWOULDBLOCK,
+)
+""" List containing the errors for which there's no use in trying the
+accept operation again, either because there are no more connections
+pending in the queue or because the service socket is already closed """
+
 SSL_SILENT_ERRORS = (ssl.SSL_ERROR_EOF, ssl.SSL_ERROR_ZERO_RETURN)
 """ The list containing the errors that should be silenced
 while still making the connection dropped as they are expected
@@ -311,6 +322,22 @@ important (may be calculated automatically) """
 KEEPALIVE_COUNT = 3
 """ The amount of times the "ping" packet is re-sent until the
 connection is considered to be offline and is dropped """
+
+BACKLOG = max(socket.SOMAXCONN, 4096)
+""" The default size of the queue of connections pending to be
+accepted, the constant of the socket module is defined at build time
+(eg: 128 under Alpine Linux) and may be lower than the limit of the
+kernel, which is always enforced over this value """
+
+ACCEPT_LIMIT = 64
+""" The maximum number of connections that are accepted from a service
+socket in a single pass, avoiding that a large number of them (eg: a
+flood) prevents the other sockets and the timers from being handled """
+
+ACCEPT_TIMEOUT = 1.0
+""" The amount of time in seconds that a service socket is paused
+once the accept operation fails for a reason that is not related with
+the connection (eg: no more file descriptors available) """
 
 ALLOW_BLOCK = False
 """ The default value for the allow sub-blocking operation, it's
@@ -2506,7 +2533,7 @@ class AbstractBase(observer.Observable):
         ssl_fingerprint=None,
         ssl_dump=False,
         family=socket.AF_INET,
-        backlog=socket.SOMAXCONN,
+        backlog=BACKLOG,
         env=False,
         callback=None,
     ):
@@ -3365,39 +3392,76 @@ class AbstractBase(observer.Observable):
         connection.close(reason=REASON_ERROR)
 
     def on_read_s(self, _socket, service):
-        try:
-            while True:
-                socket_c, address = _socket.accept()
+        # a secure service socket wraps the connection as part of the accept
+        # operation, so both of them are run separately, otherwise it would not
+        # be possible to tell a failure of the connection from one of the socket
+        is_ssl = isinstance(_socket, ssl.SSLSocket) and hasattr(_socket, "context")
+
+        # iterates accepting the connections that are pending in the queue, note
+        # that an edge based poll does not notify again about the ones that are
+        # left behind, so the failure of a connection must not prevent the ones
+        # that follow it from being accepted
+        for _index in range(ACCEPT_LIMIT):
+            socket_c = None
+            try:
+                socket_c, address = (
+                    socket.socket.accept(_socket) if is_ssl else _socket.accept()
+                )
                 try:
+                    if is_ssl:
+                        socket_c = self._ssl_accept(_socket, socket_c)
                     service.on_socket_c(socket_c, address)
                 except Exception:
                     socket_c.close()
                     raise
-        except ssl.SSLError as error:
-            error_v = error.args[0] if error.args else None
-            error_m = (
-                error.reason.upper().replace(" ", "_")
-                if not error_v in SSL_VALID_ERRORS
-                and hasattr(error, "reason")
-                and error.reason
-                else (
-                    self._ssl_reason(error) if not error_v in SSL_VALID_ERRORS else None
+            except ssl.SSLError as error:
+                error_v = error.args[0] if error.args else None
+                error_m = (
+                    error.reason.upper().replace(" ", "_")
+                    if not error_v in SSL_VALID_ERRORS
+                    and hasattr(error, "reason")
+                    and error.reason
+                    else (
+                        self._ssl_reason(error)
+                        if not error_v in SSL_VALID_ERRORS
+                        else None
+                    )
                 )
-            )
-            if error_v in SSL_SILENT_ERRORS or error_m in SSL_SILENT_REASONS:
-                self.on_expected_s(error)
-            elif not error_v in SSL_VALID_ERRORS and not error_m in SSL_VALID_REASONS:
-                self.on_exception_s(error)
-        except socket.error as error:
-            error_v = error.args[0] if error.args else None
-            if error_v in SILENT_ERRORS:
-                self.on_expected_s(error)
-            elif not error_v in VALID_ERRORS:
-                self.on_exception_s(error)
-        except (KeyboardInterrupt, SystemExit):
-            raise
-        except BaseException as exception:
-            self.on_exception_s(exception)
+                if error_v in SSL_SILENT_ERRORS or error_m in SSL_SILENT_REASONS:
+                    self.on_expected_s(error)
+                elif (
+                    not error_v in SSL_VALID_ERRORS and not error_m in SSL_VALID_REASONS
+                ):
+                    self.on_exception_s(error)
+            except socket.error as error:
+                error_v = error.args[0] if error.args else None
+                if error_v in SILENT_ERRORS:
+                    self.on_expected_s(error)
+                elif not error_v in VALID_ERRORS:
+                    self.on_exception_s(error)
+
+                # in case the error belongs to a connection, that has already
+                # left the queue, proceeds with the next one, otherwise there's
+                # either nothing else to be accepted or the accept operation is
+                # not currently possible and must be tried again later
+                if not socket_c == None or error_v in SILENT_ERRORS:
+                    continue
+                if not error_v in ACCEPT_END_ERRORS:
+                    self._socket_pause(_socket)
+                break
+            except (KeyboardInterrupt, SystemExit):
+                raise
+            except BaseException as exception:
+                self.on_exception_s(exception)
+                if not socket_c == None:
+                    continue
+                self._socket_pause(_socket)
+                break
+        else:
+            # the limit has been reached and there may be more connections in
+            # the queue, that are left for the next iteration of the loop so
+            # that the remaining sockets and the timers are not held back
+            self._socket_renew(_socket)
 
     def on_exception(self, exception, connection):
         self.warning(exception, stack=True)
@@ -4615,6 +4679,70 @@ class AbstractBase(observer.Observable):
             return False
         return True
 
+    def _socket_pause(self, _socket, timeout=ACCEPT_TIMEOUT):
+        """
+        Pauses the reading of the provided service socket, resuming it once
+        the requested amount of time has passed.
+
+        The subscription is what gets paused, so that a level based poll does
+        not keep on notifying about a socket that cannot be handled, while an
+        edge based one notifies again about the connections that are pending
+        in the queue as soon as the socket is subscribed.
+
+        :type _socket: Socket
+        :param _socket: The service socket that is going to be paused.
+        :type timeout: float
+        :param timeout: The amount of time in seconds to wait until the
+        reading of the socket is resumed.
+        """
+
+        # in case the socket is not subscribed returns immediately, as it's
+        # either already paused or no longer in use (service closed)
+        if not self.is_sub_read(_socket):
+            return
+
+        # in case the poll may block for longer than the pause its timeout is
+        # lowered from now on, otherwise the socket would be resumed too late or
+        # even never (no timeout), note that the lack of a timeout is represented
+        # as an unset value by some of the polls
+        timeout_p = self.poll.timeout
+        if timeout_p == None or timeout_p < 0 or timeout_p > timeout:
+            self.poll.timeout = min(timeout, POLL_TIMEOUT)
+            self.warning(
+                "Lowering poll timeout from %s to %.2f seconds",
+                timeout_p,
+                self.poll.timeout,
+            )
+
+        def resume():
+            # verifies that the socket is still registered in the poll, as
+            # the service may have been closed while the socket was paused
+            if not self.is_sub_error(_socket):
+                return
+            self.sub_read(_socket)
+
+        self.warning("Pausing service socket for %.2f seconds", timeout)
+        self.unsub_read(_socket)
+        self.delay(resume, timeout=timeout)
+
+    def _socket_renew(self, _socket):
+        """
+        Renews the read subscription of the provided service socket, so that
+        an edge based poll notifies again about the connections that are still
+        pending in the queue.
+
+        :type _socket: Socket
+        :param _socket: The service socket that is going to have the read
+        subscription renewed.
+        """
+
+        # in case the socket is not subscribed returns immediately, as the
+        # service may have been closed by the handling of a connection
+        if not self.is_sub_read(_socket):
+            return
+        self.unsub_read(_socket)
+        self.sub_read(_socket)
+
     def _ssl_init(self, strict=True, env=True):
         # initializes the values of both the "main" context for SSL
         # and the map that associated an hostname and a context, both
@@ -5076,6 +5204,27 @@ class AbstractBase(observer.Observable):
             server_side=server,
             do_handshake_on_connect=False,
             server_hostname=server_hostname,
+        )
+
+    def _ssl_accept(self, _socket, socket_c):
+        """
+        Wraps a socket that has just been accepted by a secure service socket,
+        the same way the accept operation of the latter would do it.
+
+        :type _socket: SSLSocket
+        :param _socket: The secure service socket that accepted the connection.
+        :type socket_c: Socket
+        :param socket_c: The (plain) socket of the accepted connection.
+        :rtype: SSLSocket
+        :return: The secure socket for the connection, for which the handshake
+        is still pending.
+        """
+
+        return _socket.context.wrap_socket(
+            socket_c,
+            server_side=True,
+            do_handshake_on_connect=_socket.do_handshake_on_connect,
+            suppress_ragged_eofs=_socket.suppress_ragged_eofs,
         )
 
     def _ssl_handshake(self, connection):
