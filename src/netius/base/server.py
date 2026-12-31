@@ -125,7 +125,7 @@ class Server(Base):
         ssl_fingerprint=None,
         ssl_dump=False,
         setuid=None,
-        backlog=socket.SOMAXCONN,
+        backlog=BACKLOG,
         load=True,
         start=True,
         env=False,

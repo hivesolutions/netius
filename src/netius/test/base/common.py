@@ -829,6 +829,33 @@ class BaseTest(unittest.TestCase):
             loop.fpool = None
             loop.close()
 
+    def test_serve_backlog(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        loop = netius.Base()
+        try:
+            # the constant of the runtime may be lower than what the kernel
+            # allows for (eg: Alpine Linux), so the default does not rely on it
+            self.assertGreaterEqual(common.BACKLOG, 4096)
+            self.assertGreaterEqual(common.BACKLOG, socket.SOMAXCONN)
+
+            for kwargs, expected in ((dict(), common.BACKLOG), (dict(backlog=5), 5)):
+                callback = mock.MagicMock()
+                with mock.patch.object(loop, "socket_tcp") as socket_tcp:
+                    loop.serve(port=9090, callback=callback, **kwargs)
+                    loop._delays()
+
+                _service, serve, _success = callback.call_args[0]
+                with mock.patch.object(loop, "build_poll"):
+                    with mock.patch.object(loop, "sub_all"):
+                        serve()
+
+                _socket = socket_tcp.return_value
+                self.assertEqual(_socket.listen.call_args[0][0], expected)
+        finally:
+            loop.close()
+
     def test_socket_tcp(self):
         loop = netius.Base()
         try:

@@ -323,6 +323,12 @@ KEEPALIVE_COUNT = 3
 """ The amount of times the "ping" packet is re-sent until the
 connection is considered to be offline and is dropped """
 
+BACKLOG = max(socket.SOMAXCONN, 4096)
+""" The default size of the queue of connections pending to be
+accepted, the constant of the socket module is defined at build time
+(eg: 128 under Alpine Linux) and may be lower than the limit of the
+kernel, which is always enforced over this value """
+
 ACCEPT_TIMEOUT = 1.0
 """ The amount of time in seconds that a service socket is paused
 once the accept operation fails for a reason that is not related with
@@ -2522,7 +2528,7 @@ class AbstractBase(observer.Observable):
         ssl_fingerprint=None,
         ssl_dump=False,
         family=socket.AF_INET,
-        backlog=socket.SOMAXCONN,
+        backlog=BACKLOG,
         env=False,
         callback=None,
     ):

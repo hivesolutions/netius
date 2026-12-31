@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 * Python 3.10, 3.12 and 3.15 in the continuous integration pipeline
 * Releases built on Python 3.15
 * Line endings of the files normalized to LF
+* The default size of the queue of connections pending to be accepted is now at least 4096, instead of the 128 of some platforms such as Alpine Linux - [#143](https://github.com/hivesolutions/netius/issues/143)
 
 ### Fixed
 

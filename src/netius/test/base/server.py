@@ -621,6 +621,21 @@ class StreamServerTest(unittest.TestCase):
         self.assertEqual(on_error_s.call_args[0][0], self.server.socket)
         self.assertEqual(on_error.call_args[0][0], _socket)
 
+    def test_serve_backlog(self):
+        if mock == None:
+            self.skipTest("Skipping test: mock unavailable")
+
+        # the queue is as large as the default of the infra-structure, unless
+        # another size is explicitly asked for
+        for kwargs, expected in ((dict(), common.BACKLOG), (dict(backlog=5), 5)):
+            with mock.patch.object(self.server, "socket_tcp") as socket_tcp:
+                with mock.patch.object(self.server, "build_poll"):
+                    with mock.patch.object(self.server, "sub_all"):
+                        self.server.serve(load=False, start=False, **kwargs)
+
+            _socket = socket_tcp.return_value
+            self.assertEqual(_socket.listen.call_args[0][0], expected)
+
     def test_on_write_s(self):
         # the service socket handlers for writing and for errors are
         # extension points with no default behaviour
